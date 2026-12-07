@@ -168,6 +168,16 @@ pub fn render(t: &Topic, path: &str) -> String {
     format!("### [mem:{}] {}（{}{}{pending}）\n{body}", t.file, t.name, t.kind, if age.is_empty() { String::new() } else { format!("，{age}") })
 }
 
+/// Topics bound to tables whose schema changed since they were written get a warning under their header.
+pub fn annotate(picked: &mut [Picked], layers: &Layers, fps: &HashMap<String, String>) {
+    for p in picked.iter_mut() {
+        let Some((d, f)) = layers.route(&p.file) else { continue };
+        let Some(n) = memory::data_note(&memory::read_binding(&d.join(&f)), fps) else { continue };
+        let at = p.text.find('\n').unwrap_or(p.text.len());
+        p.text.insert_str(at, &format!("\n> ⚠️ {n}"));
+    }
+}
+
 pub fn block(picked: &[Picked]) -> String {
     format!("<relevant_memories>\n以下是与当前问题相关的记忆：[mem:xxx.md] 为本项目记忆，[mem:user:xxx.md] 为跨项目的用户偏好（两者冲突时以项目记忆为准）。都是某个时间点的记录；用到表名、列名、口径前先核实，与当前数据冲突时以数据为准。引用时写 [mem:文件名]（照抄方括号里的名字）。\n\n{}\n</relevant_memories>",
             picked.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n"))
@@ -230,5 +240,11 @@ mod tests {
         let only_user = Layers { project: None, user: u };
         assert_eq!(select(&paths, "金额单位", &only_user, &HashSet::new(), SESSION_BYTES, None, None).len(), 1);
         assert!(only_user.route("x.md").is_none());
+        // bound to a table whose columns changed → warning under the header
+        crate::memory::set_binding(&d, "gmv-口径.md", "orders=aaa").unwrap();
+        let mut p = select(&paths, "GMV 怎么算", &layers, &HashSet::new(), SESSION_BYTES, None, None);
+        annotate(&mut p, &layers, &[("orders".to_string(), "bbb".to_string())].into());
+        let g = p.iter().find(|x| x.file == "gmv-口径.md").unwrap();
+        assert!(g.text.lines().nth(1).unwrap().contains("表 orders 的列结构变了"), "{}", g.text);
     }
 }

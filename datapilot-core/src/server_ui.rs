@@ -337,6 +337,8 @@ impl Server {
                         Ok(json!({"file": t.file}))
                     }
                     "delete" => { crate::memory::delete(&d, s(p, "file")?)?; Ok(json!({})) }
+                    "archived" => Ok(json!({"topics": crate::ui::topics_json(&crate::memory::archive_dir(&d))})),
+                    "unarchive" => { crate::memory::unarchive(&d, s(p, "file")?)?; Ok(json!({})) }
                     a => Err(format!("unknown action {a}")),
                 }
             }

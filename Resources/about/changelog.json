@@ -2,6 +2,38 @@
   "_note": "更新日志 / Changelog, newest first. Shown in Settings → About and once after an upgrade. Every version bump adds an entry here (a Rust test checks the first entry matches the core version); CHANGELOG.md is generated from this file by scripts/gen_changelog.py.",
   "releases": [
     {
+      "version": "0.3.1",
+      "date": "2026-12-07",
+      "summary_zh": "记忆会记下它用到的表结构，数据变了会提醒先核实；长期没用的推断记忆自动归档；记忆再多，整理也能覆盖全部条目。",
+      "summary_en": "Memories remember the schema of the tables they use and warn when the data changed; unused inferred memories are archived; consolidation now covers every memory however many there are.",
+      "new": [
+        {
+          "zh": "记忆绑定数据指纹：写记忆时记下它提到的表当时的列结构；之后这条记忆被召回时，如果表的列变了或表已不存在，会附上「数据已变化，先核实」的提醒",
+          "en": "Memories are bound to data fingerprints: a memory records the column layout of the tables it names; when recalled after a table's columns changed or the table is gone, it carries a \"data changed, verify first\" warning"
+        },
+        {
+          "zh": "长期没用的推断记忆自动归档：助手推断、未经你确认、90 天没被用到的记忆每天检查一次，移到 archive/（不再自动带给模型，搜索仍能找到）；「记忆」页底部可一键恢复。你确认过的记忆不会被归档",
+          "en": "Unused inferred memories are archived: memories the assistant inferred, you never confirmed and nobody used for 90 days move to archive/ (no longer recalled, still searchable), checked once a day; restore them from the bottom of the Memory panel. Confirmed memories are never archived"
+        }
+      ],
+      "improved": [
+        {
+          "zh": "记忆整理覆盖全部记忆（以前只看最新 200 条）：先把相似主题分组，再分批交给模型合并，同一主题不会被拆开；整理报告写明分了几批",
+          "en": "Memory consolidation covers every memory (it used to look at the newest 200): similar subjects are grouped and sent in batches without splitting a subject; the report says how many batches"
+        },
+        {
+          "zh": "memory_search 也会搜归档的记忆（标为「已归档」）",
+          "en": "memory_search also finds archived memories (marked \"archived\")"
+        }
+      ],
+      "fixed": [
+        {
+          "zh": "文档里把旧版本的记忆归档规则写成了已实现，现已按实际实现更正",
+          "en": "The docs described the old version's archiving rule as implemented; corrected to match the actual behaviour"
+        }
+      ]
+    },
+    {
       "version": "0.3.0",
       "date": "2026-12-06",
       "summary_zh": "Computer Use（Mac）：Agent 可以在后台操作电脑上的应用，Excel 通过脚本直接读写和设格式；生成的 Word / PPT / Excel 会逐页渲染检查排版，公式错误会被找出来。",

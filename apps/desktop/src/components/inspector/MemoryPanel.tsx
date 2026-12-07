@@ -1,5 +1,5 @@
 import { IconBtn } from "../ui";
-import { BadgeCheck, FileText, Pencil, Table2, Trash2 } from "lucide-react";
+import { ArchiveRestore, BadgeCheck, FileText, Pencil, Table2, Trash2 } from "lucide-react";
 import { ask } from "../../native";
 import { useEffect, useState } from "react";
 import { L } from "../../i18n";
@@ -9,7 +9,7 @@ import { openPath } from "../../native";
 import { Markdown } from "../Markdown";
 import { sid, useLoad } from "./common";
 
-type Topic = { file: string; name: string; description: string; type: string; body: string; modified?: number; usage?: { recalled?: number; cited?: number; count?: number } | null };
+type Topic = { file: string; name: string; description: string; type: string; body: string; modified?: number; usage?: { recalled?: number; cited?: number; count?: number } | null; datasets?: string };
 
 const typeLabel = (t: string) => ({ project: L("口径/规则", "project"), feedback: L("纠正", "feedback"), reference: L("资料入口", "reference"), user: L("用户", "user") } as Record<string, string>)[t] ?? t;
 /** Status / origin written by the extractor (**状态：** confirmed|pending, **来源：** …). */
@@ -146,8 +146,30 @@ function Topics({ scope, r, reload }: { scope: "user" | "project"; r: any; reloa
           {open === t.file && <div className="ipreview"><Markdown text={t.body} /></div>}
         </div>
       ))}
+      <Archived scope={scope} reload={reload} />
       {edit && <TopicForm t={edit} onSave={save} onClose={() => setEdit(undefined)} />}
     </>
+  );
+}
+
+/** Inferred memories nobody used for 90 days (moved to archive/ once a day; memory_search still finds them). */
+function Archived({ scope, reload }: { scope: "user" | "project"; reload: () => void }) {
+  const fail = useApp((s) => s.fail);
+  const [show, setShow] = useState(false);
+  const [list, , again] = useLoad(async () => ((await core.request("memory/topics", { scope, session: sid(), action: "archived" })).topics ?? []) as Topic[], [scope]);
+  if (!list?.length) return null;
+  return (
+    <div className="pad small">
+      <button className="link" onClick={() => setShow(!show)}>{L(`已归档 ${list.length} 条（推断的记忆 90 天没用到）`, `${list.length} archived (inferred, unused for 90 days)`)} {show ? "▾" : "▸"}</button>
+      {show && list.map((t) => (
+        <div key={t.file} className="irow">
+          <span className="grow vcol"><span>{t.name}</span><span className="muted xs">{t.description} · {day(t.modified)} · {t.file}</span></span>
+          <IconBtn icon={ArchiveRestore} size={13} title={L("恢复到记忆里", "Restore")} onClick={async () => {
+            await core.request("memory/topics", { scope, session: sid(), action: "unarchive", file: t.file }).catch(fail); again(); reload();
+          }} />
+        </div>
+      ))}
+    </div>
   );
 }
 

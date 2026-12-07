@@ -504,7 +504,7 @@ impl Index {
             if known.get(f).is_some_and(|k| (k - m).abs() < 1e-6) { continue; }
             let Ok(text) = std::fs::read_to_string(dir.join(f)) else { continue };
             let t = crate::memory::parse(&text, f, *m).unwrap_or(crate::memory::Topic { file: f.clone(), name: f.trim_end_matches(".md").into(),
-                description: crate::text::prefix(&text, 80), kind: "project".into(), body: text.clone(), modified: *m });
+                description: crate::text::prefix(&text, 80), kind: "project".into(), body: text.clone(), modified: *m, ..Default::default() });
             let _ = db.execute("INSERT OR REPLACE INTO mem(dir, file, name, description, kind, body, modified) VALUES(?1,?2,?3,?4,?5,?6,?7)",
                                params![key, f, t.name, t.description, t.kind, t.body, m]);
             let _ = db.execute("DELETE FROM mem_fts WHERE dir=?1 AND file=?2", params![key, f]);
@@ -517,7 +517,7 @@ impl Index {
         let (long, short) = search_terms(q);
         let db = self.db.lock().unwrap();
         let row = |r: &rusqlite::Row| -> rusqlite::Result<crate::memory::Topic> {
-            Ok(crate::memory::Topic { file: r.get(0)?, name: r.get(1)?, description: r.get(2)?, kind: r.get(3)?, body: r.get(4)?, modified: r.get(5)? })
+            Ok(crate::memory::Topic { file: r.get(0)?, name: r.get(1)?, description: r.get(2)?, kind: r.get(3)?, body: r.get(4)?, modified: r.get(5)?, ..Default::default() })
         };
         let mut out: Vec<crate::memory::Topic> = vec![];
         let mut seen: HashSet<String> = HashSet::new();
@@ -548,7 +548,7 @@ impl Index {
         let db = self.db.lock().unwrap();
         let Ok(mut st) = db.prepare("SELECT file, name, description, kind, body, modified FROM mem WHERE dir=?1 ORDER BY modified DESC LIMIT ?2") else { return vec![] };
         st.query_map(params![dir.to_string_lossy().to_string(), limit as i64], |r| Ok(crate::memory::Topic { file: r.get(0)?, name: r.get(1)?,
-            description: r.get(2)?, kind: r.get(3)?, body: r.get(4)?, modified: r.get(5)? })).map(|m| m.flatten().collect()).unwrap_or_default()
+            description: r.get(2)?, kind: r.get(3)?, body: r.get(4)?, modified: r.get(5)?, ..Default::default() })).map(|m| m.flatten().collect()).unwrap_or_default()
     }
     pub fn mem_count(&self, dir: &Path) -> usize {
         self.db.lock().unwrap().query_row("SELECT count(*) FROM mem WHERE dir=?1", [dir.to_string_lossy().to_string()], |r| r.get::<_, i64>(0)).unwrap_or(0) as usize

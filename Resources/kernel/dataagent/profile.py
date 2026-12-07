@@ -175,6 +175,16 @@ def infer_relationships(con, profiles, min_inclusion=0.95, sample=200_000, weak=
     return sorted(best.values(), key=lambda r: -r["confidence"])
 
 
+def table_fingerprints(con):
+    """{table: schema fingerprint} for every table / view, from information_schema only (no scans)."""
+    rows = con.execute("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema='main'").fetchall()
+    by = {}
+    for t, c, d in rows:
+        if not t.startswith("_dp_"):
+            by.setdefault(t, []).append({"name": c, "type": d})
+    return {t: schema_fingerprint({"columns": cols})[0] for t, cols in by.items()}
+
+
 def schema_fingerprint(profile):
     cols = sorted(f"{c['name'].lower()}:{c['type'].split('(')[0].upper()}" for c in profile["columns"])
     return hashlib.sha1("|".join(cols).encode()).hexdigest()[:16], [c.split(":")[0] for c in cols]

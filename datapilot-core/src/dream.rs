@@ -6,6 +6,7 @@
 //! `<dir>.prev` so `/dream undo` can roll back. Triggers: after a turn (≥ 24 h + ≥ 5 sessions), idle (server, ≥ 6 h and
 //! memory changed), manual `/dream`.
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -47,6 +48,8 @@ pub struct Report {
     pub sql_ok: usize,
     pub sql_failed: usize,
     pub sessions: usize,
+    /// model calls (> 1 when the folder was split into groups of similar topics)
+    pub batches: usize,
     pub skipped: Option<String>,
 }
 
@@ -55,6 +58,7 @@ impl Report {
     pub fn text(&self) -> String {
         if let Some(s) = &self.skipped { return format!("🌙 记忆整理未执行：{s}"); }
         let mut s = format!("🌙 记忆整理完成：参考了 {} 个最近会话，复核 SQL {} 条（{} 条无法执行）", self.sessions, self.sql_ok + self.sql_failed, self.sql_failed);
+        if self.batches > 1 { s += &format!("；记忆较多，按相近主题分 {} 批整理", self.batches); }
         let list = |v: &Vec<String>| v.join("、");
         if !self.updated.is_empty() { s += &format!("；更新 {}", list(&self.updated)); }
         if !self.created.is_empty() { s += &format!("；新增 {}", list(&self.created)); }
@@ -203,6 +207,48 @@ fn quiet(model: &ModelRef, max_out: usize) -> ModelRef {
     m
 }
 
+/// Topics per model call: a larger folder is consolidated in several calls, each holding whole groups of similar topics.
+const BATCH_TOPICS: usize = 40;
+const BATCH_CHARS: usize = 40_000;
+
+fn sim(a: &HashSet<String>, b: &HashSet<String>) -> f64 { memory::overlap(a, b).max(memory::overlap(b, a)) }
+
+/// Similar topics together (greedy clustering on character bigrams of the name, or name + description; most similar member ≥ 0.5),
+/// so duplicates and conflicts of one subject reach the model in the same call however many topics there are.
+/// Groups keep the input order (newest first); a group never exceeds BATCH_TOPICS.
+pub fn groups(ts: &[memory::Topic]) -> Vec<Vec<usize>> {
+    // a topic's name says its subject; name + description catches the same subject named differently
+    let names: Vec<HashSet<String>> = ts.iter().map(|t| memory::bigrams(&t.name)).collect();
+    let full: Vec<HashSet<String>> = ts.iter().map(|t| memory::bigrams(&format!("{} {}", t.name, t.description))).collect();
+    let pair = |i: usize, j: usize| sim(&names[i], &names[j]).max(sim(&full[i], &full[j]));
+    let mut gs: Vec<Vec<usize>> = vec![];
+    for i in 0..ts.len() {
+        let best = gs.iter().enumerate().filter(|(_, g)| g.len() < BATCH_TOPICS)
+            .map(|(k, g)| (k, g.iter().map(|&j| pair(i, j)).fold(0.0, f64::max)))
+            .filter(|x| x.1 >= 0.5).max_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        match best { Some((k, _)) => gs[k].push(i), None => gs.push(vec![i]) }
+    }
+    gs
+}
+
+/// Groups packed into model calls (≤ BATCH_TOPICS topics and about BATCH_CHARS of listing each).
+pub fn batches(ts: &[memory::Topic]) -> Vec<Vec<Vec<usize>>> {
+    let size = |i: usize| ts[i].name.len() + ts[i].description.len() + ts[i].body.len().min(1500) + 60;
+    let mut out: Vec<Vec<Vec<usize>>> = vec![];
+    let (mut cur, mut n, mut chars) = (vec![], 0, 0);
+    for g in groups(ts) {
+        let c: usize = g.iter().map(|&i| size(i)).sum();
+        if !cur.is_empty() && (n + g.len() > BATCH_TOPICS || chars + c > BATCH_CHARS) {
+            out.push(std::mem::take(&mut cur));
+            n = 0; chars = 0;
+        }
+        n += g.len(); chars += c;
+        cur.push(g);
+    }
+    if !cur.is_empty() { out.push(cur); }
+    out
+}
+
 pub fn run(ctx: &Ctx, trigger: Trigger) -> Report {
     let d = &ctx.dir;
     let t0 = now();
@@ -212,7 +258,8 @@ pub fn run(ctx: &Ctx, trigger: Trigger) -> Report {
         Trigger::Idle => if !idle_due(d, t0) { return skip("未到时间"); },
         Trigger::Manual => {}
     }
-    let ts = memory::topics(d, 200);
+    // all topics (archived ones live in archive/ and are left alone)
+    let ts = memory::topics(d, usize::MAX);
     if ts.is_empty() || (ts.len() < 2 && trigger != Trigger::Manual) { return skip("还没有足够的记忆"); }
     let lock = d.join(".consolidate.lock");
     if let Some(t) = std::fs::read_to_string(&lock).ok().and_then(|l| l.split(' ').last().and_then(|x| x.trim().parse::<f64>().ok())) {
@@ -225,66 +272,100 @@ pub fn run(ctx: &Ctx, trigger: Trigger) -> Report {
 
     let mut rep = Report::default();
     let mut sql_budget = MAX_SQL;
-    let listing = ts.iter().map(|t| {
-        let (y, m, dd, ..) = crate::text::local_time(t.modified);
-        let mut s = format!("### {} [{}] 修改于 {y:04}-{m:02}-{dd:02}\n{} — {}\n{}", t.file, t.kind, t.name, t.description, prefix(&t.body, 1500));
-        if let Some(k) = &ctx.kernel {
-            for q in sqls(&t.body) {
-                if sql_budget == 0 { break; }
-                sql_budget -= 1;
-                match check_sql(k, &q) {
-                    Ok(r) => { rep.sql_ok += 1; s += &format!("\n> SQL 复核（现在重新执行）：{r}"); }
-                    Err(e) => { rep.sql_failed += 1; s += &format!("\n> SQL 复核：无法执行（{}）", prefix(&e.replace('\n', " "), 150)); }
-                }
-            }
-        }
-        s
-    }).collect::<Vec<_>>().join("\n\n");
+    let plan = batches(&ts);
+    rep.batches = plan.len();
     let (n, ex) = excerpts(&ctx.sessions_dir, &ctx.current, last_run(d), 10, 12_000);
     rep.sessions = n;
-    let user = format!("## 记忆条目（{} 个）\n{listing}\n\n## 最近会话摘录（{n} 个会话）\n{}", ts.len(), if ex.is_empty() { "（无）".into() } else { ex });
     let (y, m, dd, ..) = crate::text::local_time(t0);
     // the user layer (AppSupport/memory) has its own prompt: personal preferences, no SQL evidence
     let user_layer = ctx.dir == memory::user_dir(&ctx.paths.app_support);
     let sys = crate::prompt::prompt(&ctx.paths, if user_layer { "memory_consolidate_user" } else { "memory_consolidate" }).replace("{{TODAY}}", &format!("{y:04}-{m:02}-{dd:02}"));
-    let existing: Vec<String> = ts.iter().map(|t| t.file.clone()).collect();
+    let all: Vec<String> = ts.iter().map(|t| t.file.clone()).collect();
 
-    let apply = |rep: &mut Report| -> Result<(), String> {
-        let r = ctx.client.complete(&quiet(&ctx.model, 4000), &[ChatMessage::system(sys.clone()), ChatMessage::user(user.clone())]).map_err(|e| e.to_string())?;
+    // one model call: `files` = the topics shown in it (only those may be updated / deleted); new topics only in the first
+    let apply = |rep: &mut Report, files: &[String], user: String, allow_new: bool| -> Result<Option<Vec<String>>, String> {
+        let r = ctx.client.complete(&quiet(&ctx.model, 4000), &[ChatMessage::system(sys.clone()), ChatMessage::user(user)]).map_err(|e| e.to_string())?;
         let j: Value = extract_json(&r.content).ok_or("整理结果不是 JSON / bad json")?;
         let deletes: Vec<String> = crate::tools::strs(&j["delete"]).into_iter()
-            .map(|f| Path::new(&f).file_name().and_then(|x| x.to_str()).unwrap_or(&f).to_string()).filter(|f| existing.contains(f)).collect();
-        if trigger != Trigger::Manual && deletes.len() * 2 > existing.len() { return Err(format!("整理要删除 {} / {} 条记忆，已放弃", deletes.len(), existing.len())); }
+            .map(|f| Path::new(&f).file_name().and_then(|x| x.to_str()).unwrap_or(&f).to_string()).filter(|f| files.contains(f)).collect();
+        if trigger != Trigger::Manual && deletes.len() * 2 > files.len() { return Err(format!("整理要删除 {} / {} 条记忆，已放弃", deletes.len(), files.len())); }
         for u in j["update"].as_array().into_iter().flatten() {
             let (Some(f), Some(body)) = (u["file"].as_str(), u["body"].as_str().filter(|b| !b.trim().is_empty())) else { continue };
             let f = Path::new(f).file_name().and_then(|x| x.to_str()).unwrap_or(f).to_string();
-            let is_new = !existing.contains(&f) && !f.ends_with("MEMORY.md");
-            if is_new && rep.created.len() >= MAX_NEW { continue; }
-            if deletes.contains(&f) { continue; }
+            if f.ends_with("MEMORY.md") || deletes.contains(&f) { continue; }
+            // a topic of another batch is not touched from here
+            if !files.contains(&f) && (all.contains(&f) || d.join(&f).exists()) { continue; }
+            let is_new = !files.contains(&f);
+            if is_new && (!allow_new || rep.created.len() >= MAX_NEW) { continue; }
             // file name no longer matches the content (e.g. "gmv-旧口径.md" now holding the new rule) → rename
             let rename = u["rename"].as_str().map(|r| Path::new(r).file_name().and_then(|x| x.to_str()).unwrap_or(r).to_string())
-                .filter(|r| !is_new && r.ends_with(".md") && r != &f && r != "MEMORY.md" && !existing.contains(r) && !d.join(r).exists());
+                .filter(|r| !is_new && r.ends_with(".md") && r != &f && r != "MEMORY.md" && !all.contains(r) && !d.join(r).exists());
             let target = rename.clone().unwrap_or_else(|| f.clone());
             let t = memory::write(d, u["name"].as_str().unwrap_or(&f), u["description"].as_str().unwrap_or(""), u["type"].as_str().unwrap_or("project"), body, Some(&target))?;
             if rename.is_some() { memory::delete(d, &f)?; rep.updated.push(format!("{f}→{}", t.file)); }
             else if is_new { rep.created.push(t.file) } else { rep.updated.push(t.file) }
         }
         for f in &deletes { memory::delete(d, f)?; rep.deleted.push(f.clone()); }
-        let core = crate::tools::strs(&j["core"]);
-        if !core.is_empty() || j.get("core").is_some() {
-            set_core(d, &core).map_err(|e| e.to_string())?;
-            rep.core = core.len().min(CORE_MAX);
-        } else if let Ok(t) = std::fs::read_to_string(d.join("MEMORY.md")) {
-            rep.core = t.find(CORE_START).map(|a| t[a..].split(CORE_END).next().unwrap_or("").lines().filter(|l| l.starts_with("- ")).count()).unwrap_or(0);
+        Ok(j.get("core").map(|_| crate::tools::strs(&j["core"])))
+    };
+
+    let mut result: Result<(), String> = Ok(());
+    let mut core: Option<Vec<String>> = None;
+    for (bi, batch) in plan.iter().enumerate() {
+        let mut listing = String::new();
+        let mut files = vec![];
+        for (gi, g) in batch.iter().enumerate() {
+            if batch.len() > 1 { listing += &format!("#### 第 {} 组（{} 条，主题相近）\n\n", gi + 1, g.len()); }
+            for &i in g {
+                let t = &ts[i];
+                files.push(t.file.clone());
+                let (y, m, dd, ..) = crate::text::local_time(t.modified);
+                let mut s = format!("### {} [{}] 修改于 {y:04}-{m:02}-{dd:02}\n{} — {}\n{}", t.file, t.kind, t.name, t.description, prefix(&t.body, 1500));
+                if let Some(k) = &ctx.kernel {
+                    for q in sqls(&t.body) {
+                        if sql_budget == 0 { break; }
+                        sql_budget -= 1;
+                        match check_sql(k, &q) {
+                            Ok(r) => { rep.sql_ok += 1; s += &format!("\n> SQL 复核（现在重新执行）：{r}"); }
+                            Err(e) => { rep.sql_failed += 1; s += &format!("\n> SQL 复核：无法执行（{}）", prefix(&e.replace('\n', " "), 150)); }
+                        }
+                    }
+                }
+                listing += &s;
+                listing += "\n\n";
+            }
+        }
+        let head = if plan.len() > 1 {
+            format!("## 记忆条目（第 {}/{} 批，本批 {} 个，按主题分组；全部共 {} 个，其他批次另行整理，只处理本批的文件）", bi + 1, plan.len(), files.len(), ts.len())
+        } else { format!("## 记忆条目（{} 个）", ts.len()) };
+        let sessions = if bi == 0 { if ex.is_empty() { "（无）".to_string() } else { ex.clone() } } else { "（在第 1 批里处理过，这一批不要新建条目）".to_string() };
+        let user = format!("{head}\n{}\n## 最近会话摘录（{n} 个会话）\n{sessions}", listing.trim_end());
+        match apply(&mut rep, &files, user, bi == 0) {
+            Ok(Some(c)) => core.get_or_insert_with(Vec::new).extend(c),
+            Ok(None) => {}
+            Err(e) => { result = Err(if plan.len() > 1 { format!("第 {} 批：{e}", bi + 1) } else { e }); break; }
+        }
+    }
+    let result = result.and_then(|()| {
+        match &core {
+            Some(c) => {
+                let mut seen = HashSet::new();
+                let c: Vec<String> = c.iter().filter(|l| seen.insert(l.trim().to_string())).cloned().collect();
+                set_core(d, &c).map_err(|e| e.to_string())?;
+                rep.core = c.len().min(CORE_MAX);
+            }
+            None => if let Ok(t) = std::fs::read_to_string(d.join("MEMORY.md")) {
+                rep.core = t.find(CORE_START).map(|a| t[a..].split(CORE_END).next().unwrap_or("").lines().filter(|l| l.starts_with("- ")).count()).unwrap_or(0);
+            },
         }
         std::fs::write(d.join(".last_consolidation"), now().to_string()).map_err(|e| e.to_string())?;
         let log = json!({"time": t0, "trigger": format!("{trigger:?}"), "updated": rep.updated, "created": rep.created, "deleted": rep.deleted,
-                         "core": rep.core, "sql_ok": rep.sql_ok, "sql_failed": rep.sql_failed, "sessions": rep.sessions});
+                         "core": rep.core, "sql_ok": rep.sql_ok, "sql_failed": rep.sql_failed, "sessions": rep.sessions, "batches": rep.batches});
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(d.join(".dreams.jsonl")) { let _ = writeln!(f, "{log}"); }
         Ok(())
-    };
-    match apply(&mut rep) {
+    });
+    match result {
         Ok(()) => {
             let prev = sibling(d, "prev");
             let _ = std::fs::remove_dir_all(&prev);
@@ -366,6 +447,30 @@ mod tests {
         assert_eq!(n, 1);
         assert!(t.contains("U: GMV 不含 C 级") && t.contains("A: 好的") && !t.contains("<context>") && !t.contains("row_count") && !t.contains("abcdef123456"));
         assert_eq!(excerpts(&s, "a1", 0.0, 10, 5000).0, 0);
+    }
+
+    #[test]
+    fn grouping() {
+        let d = tmp("grp");
+        for (n, desc) in [("GMV 口径", "GMV 只算已支付"), ("活跃客户门槛", "活跃客户 ≥25 笔"), ("GMV 计算口径", "GMV 不含退款"),
+                          ("金额单位", "报表金额用万元"), ("活跃客户定义", "近 90 天活跃客户")] {
+            memory::write(&d, n, desc, "project", "x", None).unwrap();
+        }
+        let ts = memory::topics(&d, usize::MAX);
+        let gs = groups(&ts);
+        let names = |g: &Vec<usize>| { let mut v: Vec<&str> = g.iter().map(|&i| ts[i].name.as_str()).collect(); v.sort(); v };
+        let named: Vec<Vec<&str>> = gs.iter().map(names).collect();
+        assert!(named.contains(&vec!["GMV 口径", "GMV 计算口径"]), "{named:?}");
+        assert!(named.contains(&vec!["活跃客户定义", "活跃客户门槛"]), "{named:?}");
+        assert!(named.contains(&vec!["金额单位"]), "{named:?}");
+        assert_eq!(batches(&ts).len(), 1);
+        // many topics → several calls, each ≤ BATCH_TOPICS, groups never split across calls
+        let many: Vec<memory::Topic> = (0..130).map(|i| memory::Topic { file: format!("t{i}.md"), name: format!("主题{} 规则{i}", i % 7),
+            description: format!("说明{i}"), body: "x".into(), ..Default::default() }).collect();
+        let b = batches(&many);
+        assert!(b.len() >= 4 && b.iter().all(|x| x.iter().map(|g| g.len()).sum::<usize>() <= BATCH_TOPICS), "{}", b.len());
+        assert_eq!(b.iter().flatten().flatten().count(), 130);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

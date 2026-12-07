@@ -37,6 +37,8 @@ def main():
         if not cond: fails.append(msg)
 
     r = k.call("import", path="uploads/orders.csv")
+    fps = k.call("fingerprints")["result"]["fingerprints"]
+    check(fps.get("orders") == r["result"]["tables"][0]["fingerprint"], f"fingerprints op matches import fingerprint: {fps}")
     check(r["ok"], f"import GBK csv: {r.get('error')}")
     t = r["result"]["tables"][0]
     check(t["rows"] == 20000 and t["encoding"] in ("gb18030", "gbk", "gb2312"), f"orders rows={t['rows']} enc={t['encoding']} strategy={t['strategy']}")

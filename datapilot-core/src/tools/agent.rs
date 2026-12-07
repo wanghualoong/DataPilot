@@ -94,6 +94,13 @@ fn memory_write(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     });
     let desc = a["description"].as_str().map(String::from).unwrap_or_else(|| text::prefix(&content, 100));
     let t = memory::write(&dir, &name, &desc, &kind, &content, a["file"].as_str())?;
+    // written now = checked against the data as it is now: remember the schema of the tables it names
+    if label == "项目" {
+        if let Some(fps) = memory::table_fps(c.kernel_client()) {
+            let b = memory::binding_for(&format!("{name}\n{desc}\n{content}"), &fps);
+            if !b.is_empty() { let _ = memory::set_binding(&dir, &t.file, &b); }
+        }
+    }
     (c.emit)(events::memory_saved(&format!("{}（{label}记忆 {}）", t.name, t.file)));
     Ok(ToolResult::ok(format!("已保存{label}记忆 {}（{}），索引已更新", t.file, t.kind)))
 }
@@ -114,7 +121,10 @@ fn memory_search(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let q = sv(a, "query");
     let qg = bigrams(&q);
     let mut hits: Vec<(f64, String)> = vec![];
-    for (d, scope) in memory_dirs(c) {
+    let dirs: Vec<(PathBuf, String)> = memory_dirs(c).into_iter()
+        .flat_map(|(d, s)| [(memory::archive_dir(&d), format!("{s}·已归档")), (d, s.to_string())]).collect();
+    for (d, scope) in dirs {
+        if !d.exists() { continue; }
         // all topics via the index (full-text, any count) + the newest; bigram score decides the order as before
         c.shared.index.mem_sync(&d);
         let mut ts = c.shared.index.mem_search(&d, &q, 40);

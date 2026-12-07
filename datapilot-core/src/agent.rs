@@ -1215,7 +1215,12 @@ impl Agent {
         let paths = self.shared.paths.clone();
         let q = question.to_string();
         let ix = self.shared.index.clone();
-        std::thread::spawn(move || { let _ = tx.send(recall::select(&paths, &q, &layers, &exclude, left, Some((&fc, &fm)), Some(&ix))); });
+        let k = self.shared.kernel.clone();
+        std::thread::spawn(move || {
+            let mut p = recall::select(&paths, &q, &layers, &exclude, left, Some((&fc, &fm)), Some(&ix));
+            if !p.is_empty() { if let Some(fps) = crate::memory::table_fps(&k) { recall::annotate(&mut p, &layers, &fps); } }
+            let _ = tx.send(p);
+        });
     }
 
     fn consume_recall(&mut self, turn: &str, emit: &Emit) {
@@ -1265,6 +1270,7 @@ impl Agent {
         std::thread::spawn(move || loop {
             let next = { let mut g = slot.lock().unwrap(); let j = g.1.take(); if j.is_none() { g.0 = false; } j };
             let Some(j) = next else { break };
+            let job_start = crate::text::now();
             if j.update_notes { notes.update(&paths, &j.snapshot, &fc, &fm, j.est); }
             let pdir = j.project.as_ref().map(|r| crate::memory::project_dir(r));
             if j.extract {
@@ -1289,6 +1295,21 @@ impl Agent {
                                                   kernel: j.kernel.clone(), client: fc.clone(), model: fm.clone() };
                     let rep = crate::dream::run(&ctx, crate::dream::Trigger::Due);
                     if rep.skipped.is_none() { (j.emit)(events::notice(&rep.text())); }
+                }
+            }
+            // memories written / re-verified in this job (and older unbound ones) remember the tables' current schema
+            if let (true, Some(d), Some(k)) = (j.memory_on, &pdir, &j.kernel) {
+                if d.exists() { if let Some(fps) = crate::memory::table_fps(k) { crate::memory::bind_since(d, &fps, job_start); } }
+            }
+            // once a day: inferred topics unused for 90 days → archive/ (still found by memory_search)
+            if j.memory_on {
+                for d in [pdir.clone(), Some(crate::memory::user_dir(&paths.app_support))].into_iter().flatten() {
+                    if !crate::memory::archive_due(&d, job_start) { continue; }
+                    let moved = crate::memory::archive_stale(&d, job_start);
+                    if !moved.is_empty() {
+                        (j.emit)(events::notice(&format!("🗄️ {} 条推断的记忆 {} 天没有用到，已移到归档：{}。memory_search 仍能找到，也可以在「记忆」面板恢复。",
+                                                         moved.len(), crate::memory::ARCHIVE_AFTER_DAYS as i64, moved.join("、"))));
+                    }
                 }
             }
             // user layer: same gates (≥ 24 h + ≥ 5 other chats), sessions = the non-project chats

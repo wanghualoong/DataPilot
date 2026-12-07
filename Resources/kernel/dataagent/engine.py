@@ -389,6 +389,10 @@ class Engine(DBOps):
             self._save_sources(m)
         return {"dropped": dropped}
 
+    def op_fingerprints(self, req):
+        """Schema fingerprint of every table (memories bound to a table warn when it changed)."""
+        return {"fingerprints": profile.table_fingerprints(self.con)}
+
     def op_tables(self, req):
         return {"tables": profile.list_tables(self.con)}
 

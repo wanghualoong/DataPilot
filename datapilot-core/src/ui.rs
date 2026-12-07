@@ -533,7 +533,8 @@ pub fn patch_widget(ws: &Path, id: &str, widget: &str, patch: &Map<String, Value
 pub fn topics_json(dir: &Path) -> Value {
     let usage: Value = std::fs::read_to_string(dir.join(".usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
     Value::Array(crate::memory::topics(dir, 500).into_iter().map(|t| json!({"file": t.file, "name": t.name, "description": t.description,
-        "type": t.kind, "body": t.body, "modified": t.modified, "usage": usage.get(&t.file).cloned().unwrap_or(Value::Null)})).collect())
+        "type": t.kind, "body": t.body, "modified": t.modified, "usage": usage.get(&t.file).cloned().unwrap_or(Value::Null),
+        "datasets": t.datasets})).collect())
 }
 
 // ---------- files ----------

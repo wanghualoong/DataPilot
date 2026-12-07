@@ -2,6 +2,21 @@
 
 由 `Resources/about/changelog.json` 生成（`python3 -I scripts/gen_changelog.py`），App 内「设置 → 关于 → 更新日志」显示同一内容。
 
+## 0.3.1 · 2026-12-07
+
+记忆会记下它用到的表结构，数据变了会提醒先核实；长期没用的推断记忆自动归档；记忆再多，整理也能覆盖全部条目。
+
+Memories remember the schema of the tables they use and warn when the data changed; unused inferred memories are archived; consolidation now covers every memory however many there are.
+
+### 问题修复 / Fixed
+
+- 文档里把旧版本的记忆归档规则写成了已实现，现已按实际实现更正 / The docs described the old version's archiving rule as implemented; corrected to match the actual behaviour
+
+### 改进 / Improved
+
+- 记忆整理覆盖全部记忆（以前只看最新 200 条）：先把相似主题分组，再分批交给模型合并，同一主题不会被拆开；整理报告写明分了几批 / Memory consolidation covers every memory (it used to look at the newest 200): similar subjects are grouped and sent in batches without splitting a subject; the report says how many batches
+- memory_search 也会搜归档的记忆（标为「已归档」） / memory_search also finds archived memories (marked "archived")
+
 ## 0.3.0 · 2026-12-06
 
 Computer Use（Mac）：Agent 可以在后台操作电脑上的应用，Excel 通过脚本直接读写和设格式；生成的 Word / PPT / Excel 会逐页渲染检查排版，公式错误会被找出来。

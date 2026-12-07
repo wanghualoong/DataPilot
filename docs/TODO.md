@@ -101,4 +101,4 @@
 - [x] 深色 / 浅色手动切换（跟随系统 / 浅色 / 深色）与新增斜杠命令 /context /fork /review /doctor /remember /copy /permissions /settings /todos（2026-11-17；核心新增 `session/context`、`session/fork`、`app/doctor`）
 - [x] 压缩改进（2026-11-17，参照 Codex 源码）：保留用户原话（≤20k）、总结请求超长时删旧重试、压缩上限 `compactTokenLimit`、摘要模型可选 `compactModel`、上下文窗口从 /models 与报错中自动识别；token 估算按网关实测校准、真实用量跨重启保留
 - [x] 0.2.0 跨对话记忆与记忆规模（2026-12-01）：记忆检索表（不再只看最新 200 条）、MEMORY.md 截断修复、操作记录、对话摘要、项目内「最近的对话」、history_search 按项目 + history_get、抽取失败存盘重试；见 04-memory
-- [ ] 记忆第二批：长期没用到的推断类记忆移到 archive/（仍可检索）；每日整理按相似主题分组；记忆绑定数据指纹，数据变了提示核实
+- [x] 记忆第二批（2026-12-07）：长期没用到的推断类记忆移到 archive/（仍可检索、可恢复）；整理时全部条目按相似主题分组分批；记忆绑定数据指纹，数据变了召回时提示核实；见 04-memory

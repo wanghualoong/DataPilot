@@ -1,6 +1,6 @@
 [package]
 name = "datapilot-desktop"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "Apache-2.0"
 description = "DataPilot desktop shell (Tauri 2): runs datapilot-core and relays JSON-RPC to the React UI"
