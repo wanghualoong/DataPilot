@@ -18,7 +18,7 @@
 - [x] **sheet_format 真机测试**（2026-12-06）：新建工作簿上设表头加粗 / 填充 / 字体色 / 居中、百分比格式、按列降序排序、筛选、自动列宽、冻结首行，逐项读回属性核对通过（`real_excel_format`）。
 - [ ] **Word / PowerPoint 脚本接口**：Office 自带的 AppleScript 导出 PDF 会因沙箱弹授权框而卡住，暂不用；需要时再看 Word / PowerPoint 的读写脚本。
 - [ ] **Windows 上的 office 工具**：LibreOffice MSI 安装、渲染、重算尚未在 Windows 真机上跑过（见 21 清单）；Windows 上 soffice 没有沙箱，以后可放进 AppContainer。
-- [ ] **0.3.0 对外发布**：还没打 `DP_PUBLIC=1` 的公开安装包，也没运行 `scripts/publish.sh`。
+- [ ] **0.3.0 对外发布**：源码已用 `scripts/publish.sh` 推到 GitHub（2026-12-07）；还没打 `DP_PUBLIC=1` 的公开安装包、没建 GitHub Release。
 - [x] **Office 文件检查**（0.3.0）：office 工具（render / convert / recalc），LibreOffice 按需下载。
 
 待做：
