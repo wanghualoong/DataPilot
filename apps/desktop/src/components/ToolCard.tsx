@@ -1,4 +1,4 @@
-import { BookOpen, Brain, ChartColumn, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CirclePause, CircleX, Code, Database, Download, Ellipsis, FileSearch, FileText, Folder, Globe, LayoutDashboard, ListChecks, ListTree, LoaderCircle, Pin, Save, Search, SquareFunction, Table2, Terminal, ThumbsUp, Upload, Users, Wrench, X, type LucideIcon } from "lucide-react";
+import { BookOpen, Brain, ChartColumn, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleCheck, CirclePause, CircleX, Code, Database, Download, Ellipsis, FilePen, FileSearch, FileText, Folder, Globe, LayoutDashboard, ListChecks, ListTree, LoaderCircle, Pin, Save, Search, SquareFunction, Table2, Terminal, ThumbsUp, Upload, Users, Wrench, X, type LucideIcon } from "lucide-react";
 import { IconBtn, MenuItem, Popover, ic } from "./ui";
 import { useEffect, useState } from "react";
 import { L } from "../i18n";
@@ -15,9 +15,9 @@ import "./cards.css";
 
 // same icons as the SwiftUI ToolCallCard
 const icons: Record<string, LucideIcon> = { sql_query: Table2, python: Code, data_import: Download, data_schema: ListTree, chart_create: ChartColumn,
-  dashboard_create: LayoutDashboard, dashboard_update: LayoutDashboard, memory_write: Brain, memory_search: Brain, memory_forget: Brain, web_fetch: Globe,
+  dashboard_create: LayoutDashboard, dashboard_update: LayoutDashboard, memory_write: Brain, memory_search: Brain, memory_forget: Brain, history_search: FileSearch, history_get: FileSearch, web_fetch: Globe,
   web_search: Search, agent: Users, subagent: Users, bash: Terminal, todo_write: ListChecks, skill: BookOpen, data_transform: SquareFunction,
-  data_export: Upload, db_list: Database, db_schema: Database, db_query: Database, db_extract: Database, db_refresh: Database, query_save: FileSearch, browser: Globe };
+  data_export: Upload, db_list: Database, db_schema: Database, db_query: Database, db_extract: Database, db_refresh: Database, query_save: FileSearch, browser: Globe, office: FilePen, save_copy: Download };
 
 function SqlActions({ d }: { d: any }) {
   const [extra, setExtra] = useState<{ title: string; text: string; md?: boolean } | null>(null);
@@ -171,7 +171,9 @@ export function ToolCard({ it }: { it: any }) {
       {d.kind === "transform" && d.purpose && cols.length > 0 && <div className="cap">{d.purpose}</div>}
       {cols.length > 0 && rows.length > 0 && <DataTable columns={cols} rows={rows} max={open ? 2000 : d.kind === "transform" ? 10 : 12} />}
       {d.kind === "transform" && cols.length > 0 && <div className="cap">{L(`派生表 ${d.target ?? ""} · 共 ${d.row_count ?? 0} 行（源文件更新后自动重建）`, `Derived table ${d.target ?? ""} · ${d.row_count ?? 0} rows (rebuilt when sources change)`)}</div>}
-      {d.kind === "python" && (d.images ?? []).map((p: string) => <PyImage key={p} path={p} />)}
+      {(d.kind === "python" || d.kind === "office") && (d.images ?? []).map((p: string) => <PyImage key={p} path={p} />)}
+      {d.kind === "office" && d.action === "render" && d.total != null && <div className="cap">{L(`共 ${d.total} 页 · 已渲染 ${(d.images ?? []).length} 页`, `${d.total} pages · ${(d.images ?? []).length} rendered`)}</div>}
+      {d.kind === "office" && d.action === "recalc" && <div className="cap">{L(`公式 ${d.formulas ?? 0} 个 · 错误 ${d.errors ?? 0} 个`, `${d.formulas ?? 0} formulas · ${d.errors ?? 0} errors`)}</div>}
       {d.kind === "search" && <SearchResults d={d} />}
       {d.kind === "file" && d.path && <FileOut d={d} />}
       {d.ocr && <OcrInfo o={d.ocr} />}

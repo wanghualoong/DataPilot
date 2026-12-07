@@ -102,6 +102,21 @@ pub fn login(agent: &ureq::Agent, origin: &str, username: &str, password: &str) 
     Ok(Auth { access_token: None, user_id: v["data"]["id"].as_i64(), cookie: (!cookie.is_empty()).then_some(cookie) })
 }
 
+/// Names of the logged-in user (`GET /api/user/self`) for the sidebar: {username, displayName}. None when unavailable.
+pub fn user_self(agent: &ureq::Agent, origin: &str, a: &Auth) -> Option<Value> {
+    let (_, v, _) = call(agent, origin, "GET", "/api/user/self", a, None).ok()?;
+    if v["success"] != true { return None; }
+    account_of(&v["data"])
+}
+
+/// {username, displayName} from a New API user object; None when it has neither.
+pub fn account_of(d: &Value) -> Option<Value> {
+    let s = |k: &str| d[k].as_str().map(str::trim).filter(|x| !x.is_empty()).map(String::from);
+    let (username, display) = (s("username"), s("display_name"));
+    if username.is_none() && display.is_none() { return None; }
+    Some(json!({"username": username.unwrap_or_default(), "displayName": display.unwrap_or_default()}))
+}
+
 pub fn logout(agent: &ureq::Agent, origin: &str, a: &Auth) {
     let _ = call(agent, origin, "POST", "/api/user/auth/logout", a, None);
 }
@@ -115,5 +130,11 @@ mod tests {
         assert!(origin("file:///etc").is_err() && origin("https://a b").is_err());
         assert_eq!(mask("sk-abcdefghijklmnop"), "sk-a********mnop");
         assert_eq!(mask("sk-ab**cd"), "sk-ab**cd");
+    }
+    #[test]
+    fn account_names() {
+        assert_eq!(account_of(&json!({"id": 3, "username": "hw278", "display_name": "王华"})).unwrap(), json!({"username": "hw278", "displayName": "王华"}));
+        assert_eq!(account_of(&json!({"username": "hw278", "display_name": " "})).unwrap()["displayName"], "");
+        assert!(account_of(&json!({"id": 3})).is_none());
     }
 }

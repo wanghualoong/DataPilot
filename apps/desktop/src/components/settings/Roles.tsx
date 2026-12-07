@@ -58,6 +58,7 @@ function CapsEditor({ role, model, caps, onClose }: { role: string; model: strin
         <div className="muted small">{L("来源：", "Source: ") + sourceLabel(c.contextSource)}</div>
         {num("maxOutputTokens", L("最大输出（tokens）", "Max output"))}
         {sel("toolCallMode", L("工具调用方式", "Tool calls"), ["native", "hermes"])}
+        {sel("textToolFallback", L("文字形式工具调用兜底（auto = 只对本地模型）", "Text tool-call fallback (auto = local models only)"), ["auto", "on", "off"])}
         {sel("thinkingStyle", L("思考开关参数", "Thinking parameter"), ["none", "qwenChatTemplate", "deepseekChatTemplate", "enableThinkingTop", "thinkingObject"])}
         {sel("reasoningReplay", L("推理内容回传", "Reasoning replay"), ["never", "currentTurn"])}
         {chk("thinkingEnabled", L("默认开启思考", "Thinking on by default"))}

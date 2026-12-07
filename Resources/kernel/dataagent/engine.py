@@ -331,6 +331,16 @@ class Engine(DBOps):
         from . import office
         return office.extract_text(self.resolve(req["path"]), max_chars=int(req.get("max_chars", 60000)), pages=req.get("pages"), ocr=req.get("ocr"))
 
+    def op_office_render(self, req):
+        """PDF (the core converts Office files with LibreOffice first) → page JPEGs under out_dir + page text."""
+        from . import office
+        return office.render_pages(self.resolve(req["path"]), req["out_dir"], req.get("pages"), int(req.get("max_pages", 6)))
+
+    def op_office_formulas(self, req):
+        """Formula cells of a recalculated workbook whose value is an error / empty."""
+        from . import office
+        return office.formula_check(self.resolve(req["path"]))
+
     def op_ocr_scan(self, req):
         """Which pages of a PDF have no text layer (images: one scanned page) → the core sends those to OCR."""
         from . import ocr

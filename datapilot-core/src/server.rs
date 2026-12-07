@@ -109,6 +109,8 @@ impl Server {
                 let id = p["session"].as_str().unwrap_or("");
                 if let Some(e) = self.sessions.lock().unwrap().remove(id) { e.shared.broker.cancel_all(); }
                 crate::tools::browser::close(id);
+                #[cfg(target_os = "macos")]
+                crate::tools::computer::close(id);
                 Ok(json!({}))
             }
             "turn/start" => {

@@ -103,7 +103,7 @@ export interface Approval {
   summary: string;
   risk: "readOnly" | "sandboxed" | "network" | "external";
   args: unknown;
-  kind: "tool" | "network";
+  kind: "tool" | "network" | "app" | "chrome_install" | "office_install";
   host: string;
 }
 export interface PlanProposed {

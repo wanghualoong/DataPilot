@@ -1,6 +1,6 @@
 # 21 · Windows 实测清单（M3）
 
-安装包：`apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/DataPilot_0.1.11_x64-setup.exe`（Mac 上交叉编译，未签名）。
+安装包：`apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/DataPilot_0.3.0_x64-setup.exe`（Mac 上交叉编译，未签名）。
 重新打包：Mac 上 `apps/desktop/scripts/build_win.sh`；在 Windows 上打包用 `scripts\windows\build.ps1`。
 
 ## 安装
@@ -29,6 +29,14 @@
 - [ ] SSH 隧道连接：需要 Windows 自带的 OpenSSH 客户端（设置 → 可选功能）。
 - [ ] 删除项目数据 → 文件进入回收站（不是直接删除）。
 - [ ] 会话时间显示为本地时区。
+- [ ] office 工具（0.3.0）：让模型用 python-docx 生成一份几页的 Word 报告并检查排版。本机没有 LibreOffice 时应弹出「检查文档排版需要 LibreOffice」卡片 → 下载并安装（MSI 管理员安装到 `%APPDATA%\DataPilot\libreoffice`，约 300 MB）→ 工具卡片里显示页面图片。再试一次 `recalc`（含 `=A1/0` 的 xlsx 应报出 #DIV/0!）和 `convert`（xls → xlsx）。设置 → 通用 → LibreOffice 显示已安装路径。
+- [ ] save_copy：让模型「把 outputs 里的报告放到桌面」，确认卡片后文件出现在桌面；同名时改名为「… (1)」，不覆盖。
+- [ ] 设置 → 关于：「开源地址」一节的「去 GitHub 点 Star」按钮用系统浏览器打开仓库页。
+
+## 升级与数据保留
+- [ ] 覆盖安装新版本（不先卸载）：会话、记忆（`%APPDATA%\DataPilot\memory`）、设置、API Key 都还在。安装模板在升级模式下不删除任何应用数据。
+- [ ] 卸载界面的「删除应用数据」默认不勾选；它删除的是 `%APPDATA%\io.github.datapilot.desktop`（WebView 缓存），不是 `%APPDATA%\DataPilot`。卸载后再安装，会话和记忆仍在。
+- [ ] 左下角：登录 New API 并选择 Key 后显示账号名；点开可「切换账号」「退出登录」。
 
 ## 沙箱越权检查（重点）
 在聊天里让模型用 python 工具执行以下代码，每一项都应失败（PermissionError / 拒绝访问 / 无法解析主机）：
@@ -43,7 +51,8 @@
 - [ ] 在任务管理器里强制结束 `datapilot-core.exe`：它的子进程（python、ssh、MCP）应一起消失（Job Object）；再发消息时界面会自动重启核心。
 
 ## 已知限制（第一版）
-- 没有 Computer Use（设置里隐藏）。
+- 没有 Computer Use（设置里隐藏），也没有 Excel 脚本读写（sheet_read / sheet_write / sheet_format 只在 Mac 上）。
+- office 工具在 Windows 上没有沙箱（soffice 直接运行），只处理工作区和项目里的文件。
 - 数据库连接需要的网络权限比 Mac 粗：只要工作区存在数据库连接，内核就能访问网络（Mac 只放行对应端口）。
 - 安装包未签名，首次运行 SmartScreen 会提示。
 

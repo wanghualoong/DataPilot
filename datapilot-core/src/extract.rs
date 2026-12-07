@@ -66,15 +66,29 @@ pub fn grounded(evidence: &str, users: &[String]) -> bool {
 
 /// Returns true on success (the caller may advance its cursor), false on failure (retry next time).
 /// `emit` (when given) gets one `memory_saved` event per topic written, so the chat says what was remembered.
-pub fn extract(paths: &Paths, msgs: &[ChatMessage], client: &Client, model: &ModelRef, project_dir: Option<&Path>, emit: Option<&Emit>) -> bool {
+pub fn extract(paths: &Paths, msgs: &[ChatMessage], client: &Client, model: &ModelRef, project_dir: Option<&Path>, emit: Option<&Emit>,
+               ix: Option<&crate::index::Index>) -> bool {
     let users: Vec<String> = msgs.iter().filter(|m| m.role == Role::User && !m.is_meta).map(|m| m.content.clone()).collect();
     let convo = msgs.iter().filter(|m| (m.role == Role::User && !m.is_meta) || (m.role == Role::Assistant && !m.content.is_empty()))
         .map(|m| format!("{}: {}", if m.role == Role::User { "USER" } else { "ASSISTANT" }, truncate_middle(&memory::redact(&m.content), 1500)))
         .collect::<Vec<_>>().join("\n\n");
     if convo.is_empty() { return true; }
     let user_dir = memory::user_dir(&paths.app_support);
-    let mut lines: Vec<String> = memory::topics(&user_dir, 200).iter().map(|t| format!("- [user] {} ({}) — {}", t.name, t.file, t.description)).collect();
-    if let Some(d) = project_dir { lines.extend(memory::topics(d, 200).iter().map(|t| format!("- [project] {} ({}) — {}", t.name, t.file, t.description))); }
+    // existing topics for de-duplication: with the index, the ones related to this conversation among *all* topics
+    // (plus the newest), so a topic written long ago is still found when there are thousands
+    let related = |d: &Path| -> Vec<memory::Topic> {
+        match ix {
+            Some(ix) => {
+                ix.mem_sync(d);
+                let mut v = ix.mem_search(d, &users.join(" "), 40);
+                for t in ix.mem_recent(d, 20) { if !v.iter().any(|x| x.file == t.file) { v.push(t); } }
+                v
+            }
+            None => memory::topics(d, 200),
+        }
+    };
+    let mut lines: Vec<String> = related(&user_dir).iter().map(|t| format!("- [user] {} ({}) — {}", t.name, t.file, t.description)).collect();
+    if let Some(d) = project_dir { lines.extend(related(d).iter().map(|t| format!("- [project] {} ({}) — {}", t.name, t.file, t.description))); }
     let existing = if lines.is_empty() { "（无）".to_string() } else { truncate_middle(&lines.join("\n"), 8000) };
     let cue = users.iter().any(|u| has_cue(u));
     let hint = if cue { "\n\n注意：用户本轮出现了“记住 / 以后 / 默认 / 纠正”类说法，请认真判断是否需要保存或更新。" } else { "" };
@@ -132,6 +146,43 @@ pub fn extract(paths: &Paths, msgs: &[ChatMessage], client: &Client, model: &Mod
     eprintln!("memory-extract: ok, saved {} [{}], skipped {} [{}]{}", saved.len(), saved.join(", "), skipped.len(), skipped.join("; "),
               if cue { ", cue in user message" } else { "" });
     true
+}
+
+/// Folder of conversation parts whose extraction failed twice (gateway down …): retried later, never dropped silently.
+fn pending_dir(paths: &Paths) -> std::path::PathBuf { paths.app_support.join("memory-pending") }
+const PENDING_MAX_AGE_DAYS: f64 = 14.0;
+
+pub fn save_pending(paths: &Paths, project_dir: Option<&Path>, msgs: &[ChatMessage]) {
+    let d = pending_dir(paths);
+    let _ = std::fs::create_dir_all(&d);
+    let f = d.join(format!("{}-{}.json", crate::text::now() as i64, crate::text::short_id(6)));
+    let v = serde_json::json!({"project_dir": project_dir.map(|p| p.to_string_lossy().to_string()), "created": crate::text::now(), "messages": msgs});
+    match std::fs::write(&f, v.to_string()) {
+        Ok(_) => eprintln!("memory-extract: failed twice, {} messages kept in {} for a later retry", msgs.len(), f.display()),
+        Err(e) => eprintln!("memory-extract: failed twice and could not keep the messages: {e}"),
+    }
+}
+
+/// Retry up to 3 saved parts (oldest first); a part is removed after a successful extraction, or when older than 14
+/// days (logged). Returns how many were extracted.
+pub fn retry_pending(paths: &Paths, client: &Client, model: &ModelRef, ix: Option<&crate::index::Index>) -> usize {
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(pending_dir(paths)).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    files.sort();
+    let mut done = 0;
+    for f in files.into_iter().take(3) {
+        let Some(v) = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { let _ = std::fs::remove_file(&f); continue };
+        if crate::text::now() - v["created"].as_f64().unwrap_or(0.0) > PENDING_MAX_AGE_DAYS * 86400.0 {
+            eprintln!("memory-extract: gave up on {} (older than {PENDING_MAX_AGE_DAYS} days)", f.display());
+            let _ = std::fs::remove_file(&f);
+            continue;
+        }
+        let msgs: Vec<ChatMessage> = serde_json::from_value(v["messages"].clone()).unwrap_or_default();
+        let pd = v["project_dir"].as_str().map(std::path::PathBuf::from).filter(|p| p.parent().is_some_and(|x| x.exists()));
+        if v["project_dir"].is_string() && pd.is_none() { let _ = std::fs::remove_file(&f); continue; }   // project gone
+        if extract(paths, &msgs, client, model, pd.as_deref(), None, ix) { let _ = std::fs::remove_file(&f); done += 1; } else { break; }
+    }
+    done
 }
 
 /// Entry format: rule (user wording kept) + **依据** + **来源** + **状态** + **How to apply** (old prompts: **Why**).

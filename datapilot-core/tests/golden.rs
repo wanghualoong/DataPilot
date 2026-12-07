@@ -148,4 +148,62 @@ fn registry_matches_snapshot() {
     for n in ["data_import", "data_schema", "sql_query", "python", "data_transform", "exit_plan_mode", "db_query", "grep"] {
         assert!(r.get(n).is_some(), "{n} not registered");
     }
+    // every built-in tool has an English description (sent to local models)
+    for t in &r.tools {
+        assert!(!t.contract.description_en.is_empty(), "{} has no description_en", t.name());
+        assert_eq!(t.spec_for(true).description, t.contract.description_en);
+    }
+    assert!(r.get("sql_query").unwrap().spec().description.contains("只读"));
+}
+
+/// Prefix cache: across several turns (incl. a workspace change that updates the per-turn context) every model request
+/// must start with the previous request unchanged — local servers (vLLM, llama.cpp, hybrid models) reuse only an exact prefix.
+#[test]
+fn requests_are_append_only() {
+    let dir = std::env::temp_dir().join(format!("dp-prefix-{}", datapilot_core::text::short_id(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let case = dir.join("case.json");
+    std::fs::write(&case, serde_json::to_string(&json!({"model": [
+        {"tool_calls": [{"name": "data_import", "arguments": {"path": "uploads/master.xlsx"}}]},
+        {"content": "已导入。"},
+        {"tool_calls": [{"name": "data_import", "arguments": {"path": "uploads/orders.csv"}}]},
+        {"content": "订单表也导入了。"},
+        {"content": "好的。"}
+    ]})).unwrap()).unwrap();
+    let log = dir.join("requests.jsonl");
+    let python = repo().join("build/vendor/python/bin/python3");
+    let port = 26000 + (std::process::id() % 500) as u16 * 10;
+    let mut server = Command::new(&python).arg("-I").arg(repo().join("scripts/golden_llm_server.py")).arg(port.to_string()).arg(&case)
+        .env("GOLDEN_REQUEST_LOG", &log).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    wait_port(port);
+    let support = dir.join("support");
+    let mut cfg = Config::default();
+    cfg.providers.push(Provider { id: "golden".into(), name: "golden".into(), base_url: format!("http://127.0.0.1:{port}"),
+                                  proxy_mode: Some("none".into()), ..Default::default() });
+    cfg.roles.main = Some(ModelRef { provider_id: "golden".into(), model: "golden-model".into(), capabilities: None });
+    cfg.settings.memory_enabled = false;
+    let core = Core::new(Paths::dev(support), cfg, Arc::new(StaticSecrets::default())).unwrap();
+    let mut agent = core.open(None, None).unwrap();
+    agent.shared.perms.set_mode(Mode::Full);
+    let st = Command::new(&python).arg("-I").arg(repo().join("tests/python/make_fixtures.py")).arg(agent.shared.workspace.join("uploads"))
+        .stdout(Stdio::null()).status().unwrap();
+    assert!(st.success());
+    let emit: Emit = Arc::new(|_| {});
+    for q in ["导入 master.xlsx", "再导入订单表", "谢谢"] { agent.run_turn(q, None, &emit); }
+    agent.shutdown();
+    core.shutdown();
+    let _ = server.kill();
+    let _ = server.wait();
+    let reqs: Vec<Value> = std::fs::read_to_string(&log).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(reqs.len(), 5, "one request per scripted step");
+    let mut updates = 0;
+    for (i, w) in reqs.windows(2).enumerate() {
+        let (a, b) = (w[0]["messages"].as_array().unwrap(), w[1]["messages"].as_array().unwrap());
+        assert_eq!(w[0]["tools"], w[1]["tools"], "tool list changed between request {i} and {}", i + 1);
+        assert!(b.len() > a.len() && b[..a.len()] == a[..], "request {} does not extend request {i}:\n{}\n---\n{}", i + 1,
+                serde_json::to_string_pretty(a).unwrap(), serde_json::to_string_pretty(b).unwrap());
+        updates += b[a.len()..].iter().filter(|m| m["content"].as_str().unwrap_or("").starts_with("<context>\n上下文更新")).count();
+    }
+    assert!(updates >= 1, "the table imported in turn 2 should arrive as an appended context update");
+    let _ = std::fs::remove_dir_all(&dir);
 }

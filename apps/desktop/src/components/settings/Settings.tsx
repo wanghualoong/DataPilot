@@ -8,12 +8,14 @@ import { General } from "./General";
 import { Permissions } from "./Permissions";
 import { Extensions } from "./Extensions";
 import { Retrieval } from "./Retrieval";
-import { FileChartColumn, Mail, X } from "lucide-react";
+import { FileChartColumn, Mail, Star, X } from "lucide-react";
 import { reveal } from "../../native";
 import { openExternal } from "../links";
 import { IconBtn } from "../ui";
 import { ChangelogModal } from "../Changelog";
 import { Markdown } from "../Markdown";
+
+const GITHUB = "https://github.com/wanghualoong/DataPilot";
 
 function About() {
   const [a, setA] = useState<any>();
@@ -56,6 +58,15 @@ function About() {
           </div>
         </div>
       </div>
+      <section>
+        <h4>{L("开源地址", "Source code")}</h4>
+        <div className="row wrap">
+          <span className="grow">{L("DataPilot 在 GitHub 上开源。觉得好用的话，欢迎点个 Star ⭐ 支持一下，也欢迎提 Issue 和建议！",
+            "DataPilot is open source on GitHub. If you find it useful, a Star ⭐ is much appreciated — issues and suggestions are welcome too!")}</span>
+          <button className="primary" onClick={() => openExternal(GITHUB)}><Star size={14} /> {L("去 GitHub 点 Star", "Star on GitHub")}</button>
+        </div>
+        <div className="muted small"><a href="#" onClick={(e) => { e.preventDefault(); openExternal(GITHUB); }}>{GITHUB}</a></div>
+      </section>
       <section>
         <h4>{L("许可", "License")}</h4>
         <div>{L("DataPilot 以 Apache License 2.0 发布。", "DataPilot is released under the Apache License 2.0.")}</div>

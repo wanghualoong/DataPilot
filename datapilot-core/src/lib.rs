@@ -20,6 +20,7 @@ pub mod memory;
 pub mod model_sync;
 pub mod model_table;
 pub mod notes;
+pub mod office;
 pub mod paths;
 pub mod permissions;
 pub mod platform;
@@ -37,5 +38,6 @@ pub mod text;
 pub mod tools;
 pub mod types;
 pub mod ui;
+pub mod worklog;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

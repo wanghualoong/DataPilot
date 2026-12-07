@@ -12,10 +12,11 @@
 | | `relation_test` 测试关联键（只读） · `relation_define` 保存/确认/否决关系（见 17） | readOnly / sandboxed | |
 | 数据库 | `db_list` / `db_schema` / `db_query`（远端只读实时查询） · `db_extract` / `db_refresh`（抽取到本地） · `query_save`（我的查询），见 19 | readOnly / sandboxed | |
 | BI | `chart_create` 聊天内联图（可选 `save_png` 导出 PNG）· `dashboard_create` / `dashboard_update` | readOnly / sandboxed | |
-| 记忆 | `memory_write` / `memory_search` / `memory_forget` / `history_search` | | |
+| 记忆 | `memory_write` / `memory_search` / `memory_forget` · `history_search` / `history_get`（以前的对话，默认只看本项目，见 04-memory） | | |
 | 规划 | `todo_write` / `ask_user` / `exit_plan_mode` / `agent`（子 agent，旧名 `subagent`，可并行，见 13-subagents.md） | | |
 | Skills | `skill` 加载正文 · `save_skill` 保存流程 | readOnly / external | |
-| 文件 | `list_files` / `read_file` / `grep` / `glob` / `write_file`（限工作区与项目） | | |
+| 文件 | `list_files` / `read_file` / `grep` / `glob` / `write_file`（限工作区与项目） · `save_copy`（复制到桌面 / 文稿 / 下载，每次确认，不覆盖） | external | |
+| 文档 | `office`：渲染页面图片检查排版 / 转换格式 / 重算公式（LibreOffice，首次使用时下载，见 14） | sandboxed | 串行 |
 | 执行 | `bash`（沙箱 zsh，120s 超时） | sandboxed | 串行 |
 | 网络 | `web_search`（本机 Chrome 搜 Google，Bing 兜底，可并行）· `web_fetch`（跟随系统代理、代理失败直连重试、HTML→文本、表格存 CSV，`render:true` 用 Chrome 渲染，可并行） · `browser` | network | |
 | 扩展 | `mcp__<server>__<tool>`（MCP 服务器）· `computer`（默认关闭） | external | |

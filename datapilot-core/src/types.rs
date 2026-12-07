@@ -86,7 +86,9 @@ pub struct ToolSpec { pub name: String, pub description: String, pub parameters:
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Usage { #[serde(default)] pub prompt_tokens: usize, #[serde(default)] pub completion_tokens: usize }
+pub struct Usage { #[serde(default)] pub prompt_tokens: usize, #[serde(default)] pub completion_tokens: usize,
+                   /// prompt tokens served from the server's prefix cache (`prompt_tokens_details.cached_tokens`), when reported
+                   #[serde(default, skip_serializing_if = "Option::is_none")] pub cached_tokens: Option<usize> }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -107,6 +109,9 @@ pub struct Capabilities {
     /// where `context_window` came from: manual | server (/models) | learned (error message) | table (built-in model
     /// table) | preset (model family guess) | default. Empty in configs written before the model table.
     pub context_source: String,
+    /// a reply that only holds a ```json {"tool": …, "arguments": …}``` block (no native / hermes call) runs as a tool
+    /// call: auto (local models only, same rule as local-only mode) | on | off
+    pub text_tool_fallback: String,
 }
 
 impl Default for Capabilities {
@@ -114,7 +119,7 @@ impl Default for Capabilities {
         Capabilities { context_window: 32_768, max_output_tokens: 4096, tool_call_mode: "native".into(), supports_parallel_tool_calls: false,
                        send_parallel_tool_calls_param: false, thinking_style: "none".into(), thinking_enabled: false,
                        reasoning_replay: "never".into(), supports_vision: false, coordinate_mode: "relative1000".into(), temperature: None, extra_body: None,
-                       context_source: String::new() }
+                       context_source: String::new(), text_tool_fallback: "auto".into() }
     }
 }
 
@@ -138,7 +143,8 @@ impl Capabilities {
             }
         }
         if m.contains("vl") || m.contains("vision") || m.contains("gpt-4o") { c.supports_vision = true; }
-        if m.contains("qwen2.5-vl") { c.coordinate_mode = "absolutePixels".into(); }
+        // computer tool: the Qwen3-VL family answers in 0–1000 thousandths, other vision models in screenshot pixels
+        c.coordinate_mode = if m.contains("qwen3") || m.contains("qwen4") { "relative1000" } else { "absolutePixels" }.into();
         if ["qwen3.5", "qwen3.6", "qwen3.7", "qwen3.8", "qwen3.9", "qwen4", "deepseek-v4"].iter().any(|k| m.contains(k)) { c.supports_vision = true; }
         c.context_source = if c.context_window != 32_768 { "preset" } else { "default" }.into();
         // built-in model table wins over the family guess; output stays moderate (New API pre-charges quota by

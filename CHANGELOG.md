@@ -2,6 +2,119 @@
 
 由 `Resources/about/changelog.json` 生成（`python3 -I scripts/gen_changelog.py`），App 内「设置 → 关于 → 更新日志」显示同一内容。
 
+## 0.3.0 · 2026-12-06
+
+Computer Use（Mac）：Agent 可以在后台操作电脑上的应用，Excel 通过脚本直接读写和设格式；生成的 Word / PPT / Excel 会逐页渲染检查排版，公式错误会被找出来。
+
+Computer Use (Mac): the agent can operate apps on your Mac in the background, with Excel read, written and formatted through its scripting interface; generated Word / PowerPoint / Excel files are rendered page by page for layout checks and formula errors are found.
+
+### 问题修复 / Fixed
+
+- 对话已经在最底部时，新生成的内容（文字、工具卡片、图片）不再自动跟随滚动；现在会一直跟随，向上翻时停止，翻回底部或发送后恢复 / New output (text, tool cards, images) no longer followed while the chat was at the bottom; it follows again, pauses when you scroll up and resumes at the bottom or on send
+- 按「停止」后界面要过一会儿才空闲（停止后还在做压缩） / After Stop the UI stayed busy for a while (compaction ran after stopping)
+
+### 改进 / Improved
+
+- docx / pptx / xlsx 技能改用 office 工具做排版检查和公式重算；Excel 图表用 openpyxl 生成可编辑的原生图表 / docx / pptx / xlsx skills use the office tool for layout checks and recalculation; Excel charts are native editable charts made with openpyxl
+- 新对话的介绍更新：联网与浏览器、复制到桌面、Excel 操作、接上以前的对话、急停快捷键 / New-chat intro updated: web and browser, copy to Desktop, Excel, picking up earlier chats, emergency stop
+
+## 0.2.0 · 2026-12-01
+
+跨对话记忆：新对话能接上以前做到哪、算出的结果；记忆条数再多也能找到旧的记忆。
+
+Cross-chat memory: a new chat picks up where earlier chats left off and what they found; old memories stay findable however many there are.
+
+### 问题修复 / Fixed
+
+- MEMORY.md 超过 200 行时，最新写入的记忆反而进不了提示词（新条目加在末尾，加载时只取前面）。现在保留核心口径和最常用、最新的条目，其余可检索 / With MEMORY.md over 200 lines the newest memories were left out of the prompt (new lines are appended, loading kept the head). The core block and the most used / newest entries are kept now; the rest is searchable
+- history_get 收到不存在的对话 id 时返回真实的最近对话列表，避免本地模型编造 id 后反复重试 / history_get with an unknown chat id returns the real recent chats, so a local model that made up an id does not loop
+
+### 改进 / Improved
+
+- history_search 默认只搜本项目的对话（普通对话只搜普通对话），只有用户明确要求才搜其他项目；先要求所有关键词都命中再放宽，两个字的中文词也能搜；结果带日期和 id，按相关度、新旧和使用次数排序 / history_search looks only at this project's chats (non-project chats in a non-project chat) unless the user explicitly asks for others; all keywords first, then any; two-character Chinese words work; hits carry date and id, ranked by relevance, recency and use
+- 记忆条数多了以后：自动召回、memory_search 和记忆查重改为在全部记忆里检索（全文检索表，按文件修改时间增量同步），不再只看最新 200 条；按使用次数和新旧排序。2000 条记忆时搜一次约 0.5 毫秒 / Many memories: recall, memory_search and de-duplication search all memories (full-text table, synced incrementally by file time) instead of the newest 200, ranked by use and recency; about 0.5 ms per search with 2000 memories
+- 记忆抽取连续两次失败（例如网关断开）时，这段对话存到本地，之后自动重试（最多保留 14 天），不再丢掉 / When memory extraction fails twice (gateway down …) that part of the chat is kept on disk and retried later (up to 14 days) instead of being dropped
+- 提示词：用户说「上次 / 之前 / 刚才」时先看最近的对话，再检索；最多查 4 步；引用旧对话的数字时说明出处和日期，提醒数据可能已变 / Prompt: on "last time / earlier" check recent chats first, then search; at most 4 lookup steps; numbers from old chats are cited with date and a note that data may have changed
+
+## 0.1.16 · 2026-11-30
+
+左下角显示已登录的 New API 账号，可切换账号或退出；修复全中文标题的记忆会互相覆盖的问题。
+
+The sidebar shows the logged-in New API account (switch account / log out); memories with all-Chinese titles no longer overwrite each other.
+
+### 问题修复 / Fixed
+
+- 模型保存记忆时若传了空文件名，记忆会存成名为「.md」的文件：不显示在记忆列表里，下一条同样情况的记忆还会把它覆盖。现在空文件名按记忆标题生成文件名（保留中文），已被别的记忆占用时自动加编号；启动时把已有的「.md」改成正常文件名并更新索引 / A memory saved with an empty file name became a hidden '.md' file that the next such memory overwrote. Empty names now fall back to the title (Chinese kept, numbered when taken); existing '.md' files are renamed at startup
+
+### 改进 / Improved
+
+- 登录 New API 网关并选择 Key 后，侧栏左下角显示主对话模型所在服务的账号（优先显示名称，没有则显示用户名）；点击可「切换账号」（清空网关登录状态后重新登录，已选模型不变）或「退出登录」（从钥匙串删除这个服务的 API Key）。只保存名字，登录凭据仍只在内存中。之前登录过的需重新登录一次才会显示 / After logging in to a New API gateway and choosing a key, the sidebar shows the account of the main model's provider (display name, else username); click to switch account (fresh login, models kept) or log out (removes that provider's API key from the keychain). Only the names are stored; log in once more if you logged in before this version
+
+## 0.1.15 · 2026-11-28
+
+本地模型每轮第一步更快：每轮上下文改为只往后追加，不再改写历史，服务器的前缀缓存可以跨轮复用。
+
+Faster first step of each turn on local models: per-turn context is append-only, so the server's prefix cache carries across turns.
+
+### 问题修复 / Fixed
+
+- 网关（New API）自己估算 usage 时会把缓存命中数报成 0，DataPilot 据此在日志里误报「缓存失效」；现在识别这种 usage，不再误报 / Usage rebuilt by a New API gateway reports 0 cached tokens; DataPilot no longer logs false cache drops for it
+
+### 改进 / Improved
+
+- 每轮上下文（日期、工作区表清单、规则、笔记等）不再删掉上一轮的再插新的，只追加变化的部分；累计超过 4000 tokens 才整体重写一次。每次请求都是上一次请求原样加上新内容，vLLM、llama.cpp、Ollama 等本地服务（包括混合架构模型）的前缀缓存可以跨轮复用。实测 qwen3.8-27b-local 5 轮对话，每轮第一步首字时间从 6.0/7.2/8.3 秒降到 3.8/4.6/5.6 秒 / Per-turn context (date, workspace tables, rules, notes) is no longer removed and re-inserted; only changed blocks are appended (a full rewrite after 4000 tokens of updates). Every request extends the previous one, so local servers (vLLM, llama.cpp, Ollama, hybrid models) reuse their prefix cache across turns; turn-first TTFT on qwen3.8-27b-local fell from 6.0/7.2/8.3 s to 3.8/4.6/5.6 s
+- 系统提示里的记忆索引在会话内固定（压缩后重新读取），会话中途写入新记忆不再让整段前缀缓存失效；新记忆照常通过召回带入 / Memory indexes in the system prompt are fixed for the session (reloaded after compaction), so a memory written mid-session no longer invalidates the whole prefix cache; new memories still arrive via recall
+- 旧截图改为攒够 6 张再统一清理，不再每一步改写历史消息 / Old screenshots are pruned in batches (over 6) instead of rewriting history every step
+
+## 0.1.14 · 2026-11-27
+
+本地模型每一步少处理约 1.5 万 tokens：工具说明改用英文、MCP 工具按需加载；Python 长输出完整保存，模型能读到中间部分。
+
+Local models process ~15k fewer tokens per step: English tool descriptions and on-demand MCP tools; long Python output is saved in full.
+
+### 问题修复 / Fixed
+
+- Python 输出很长时，保存到 tool-results/ 的「完整结果」其实已被截掉中间部分，模型会读错行；现在最多 40 万字原样保存（工具卡片仍只显示 2 万字摘录） / The 'full' Python output saved to tool-results/ had already lost its middle, so the model read wrong lines; up to 400k characters are now kept (the tool card still shows a 20k excerpt)
+
+### 改进 / Improved
+
+- 本地模型（与「仅本地模型」同一判断）改用英文工具说明：实测网关上 qwen 的聊天模板把工具定义里的中文转义成 \uXXXX，一个汉字约占 5 个 token；改后 qwen3.8-27b-local 每步输入约从 2.8 万降到 1.2 万 tokens。云端模型仍用中文说明 / Local models get English tool descriptions: the gateway's qwen template escaped CJK in tool JSON (~5 tokens per character); per-step input for qwen3.8-27b-local dropped from ~28k to ~12k tokens. Cloud models keep the Chinese descriptions
+- MCP 工具较多时按需加载（思路同 Claude Code 的 MCP 工具搜索、Codex 的 tool_search）：定义超过 3000 tokens（或窗口的 1/10）时只给模型一个 tool_search，用关键词或 select:名称 加载需要的工具，加载的工具追加在列表末尾，前缀不变 / Large MCP tool sets load on demand (like Claude Code's MCP tool search / Codex tool_search): over 3000 tokens (or a tenth of the window) only tool_search is offered; loaded tools are appended at the end, keeping the prefix stable
+
+## 0.1.13 · 2026-11-27
+
+网关返回 413（请求过大）时自动压缩后重试；项目规则可以只对指定的数据表生效；本地模型把工具调用写成文字时也能执行。
+
+HTTP 413 (request too large) now compacts and retries; project rules can apply to specific tables only; tool calls written as text by local models still run.
+
+### 改进 / Improved
+
+- 模型网关返回 HTTP 413（请求体过大）时，和「上下文超长」一样先压缩再重试，长会话不再这一轮直接失败 / HTTP 413 from the gateway is handled like a context overflow: compact and retry instead of failing the turn
+- 条件规则：.datapilot/rules/*.md 开头写 ---
+tables: sales*, orders
+--- 时，只在会话里有匹配的数据表时才加载（放在每轮上下文里，系统提示不变，不影响前缀缓存）；没写 tables 的规则照旧总是加载 / Conditional rules: a rule file with 'tables: sales*, orders' front matter loads only when a matching table exists (turn context, the system prompt stays the same); rules without it load as before
+- 文字形式工具调用兜底：模型没有发起正常的工具调用，而是回复了一个 ```json {"tool": …, "arguments": …}``` 代码块时，若工具名是已有工具、整条回复基本只有这一个代码块，就当作工具调用执行。默认只对本地模型开启（与「仅本地模型」同一判断），可在 模型角色 → 能力… 里改为开 / 关 / Text tool-call fallback: a reply that is essentially one ```json {"tool", "arguments"}``` block naming a known tool runs as a tool call. On for local models by default (same rule as local-only mode); switch it in Roles → Capabilities
+
+## 0.1.12 · 2026-11-27
+
+Agent 更稳：应用中途退出后的会话能继续用；长回复被截断时自动接着写；限流时按服务端要求等待；超长工具结果完整保存不丢；外部改过的文件不会被悄悄覆盖；快速连问时不再漏记记忆。
+
+A sturdier agent: sessions interrupted by an app quit keep working; answers cut by the output limit continue automatically; rate limits honour Retry-After; long tool output is saved in full; files edited outside DataPilot are not silently overwritten; quick successive questions no longer skip memory extraction.
+
+### 问题修复 / Fixed
+
+- 应用在工具执行中退出（崩溃、强制退出、断电）后，重新打开的会话会被部分模型服务以 HTTP 400 拒绝，之后每轮都失败；现在会自动补上「工具中断」结果，会话可以继续，以前坏掉的会话也能恢复 / A session whose app quit while a tool ran (crash, force quit, power loss) was rejected by some providers with HTTP 400 on every later turn; the interrupted call now gets an [interrupted] result, so the session (including older broken ones) works again
+- 快速连续提问时，后台记忆抽取可能漏掉其中几轮对话；抽取失败（网关不通等）也不再丢弃，下一轮重试一次 / Quick successive turns could skip memory extraction for some of them; a failed extraction (gateway down …) is retried once with the next turn
+
+### 改进 / Improved
+
+- 回复达到输出长度上限时自动接着写（最多 3 次），长报告不再写到一半停住 / Answers cut by the output limit continue automatically (up to 3 times)
+- 模型服务限流或繁忙（429 / 503）时按服务端的 Retry-After 等待，没有时用指数退避加随机抖动 / Rate-limited or busy model services (429 / 503): wait for Retry-After, else exponential backoff with jitter
+- 工具结果超过长度上限时，完整内容保存到工作区 tool-results/，模型看到首尾预览和文件路径，需要时可读取全文（以前中间部分直接丢弃） / Tool output over the limit is saved in full under the workspace's tool-results/; the model sees head, tail and the path and can read the rest (the middle used to be dropped)
+- write_file 不再覆盖本会话读过之后被外部修改的文件，会先要求重新读取 / write_file no longer overwrites a file changed outside DataPilot since this session read it; it asks to read it again first
+- MCP 工具按名称固定排序，每次请求的工具列表一致，网关前缀缓存更容易命中；网关返回 cached_tokens 时，缓存命中明显下降会在日志里写明原因 / MCP tools are sorted by name so the tool list stays identical and the gateway prefix cache keeps hitting; when the gateway reports cached_tokens, clear cache drops are explained in the log
+- 自动压缩点为下一次回复留出空间（取 窗口×阈值 与 窗口−输出预留−缓冲 中较小者），中小窗口模型更少遇到「上下文超长」 / The auto-compaction point leaves room for the next answer (smaller of window × threshold and window − output reserve − buffer)
+
 ## 0.1.11 · 2026-11-25
 
 开源版不再预设任何单位的模型网关、文档识别服务器和本地模型同步网关（功能都保留，可在设置里填写）；单位可以用本地默认值文件预设这些地址。

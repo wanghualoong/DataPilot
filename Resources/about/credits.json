@@ -13,6 +13,13 @@
       "use_en": "Seatbelt policy (adapted); approval, compaction, memory and Windows-sandbox design"
     },
     {
+      "name": "deepseek-ai/deepseek-harness (Computer Use, cua-macos)",
+      "url": "https://github.com/deepseek-ai/deepseek-harness",
+      "license": "MIT",
+      "use_zh": "Computer Use 的 macOS 辅助程序（控件树、后台点击与输入、窗口截图、粘贴恢复剪贴板），改名后随应用打包；其中部分改编自 trycua/cua cua-driver（MIT）",
+      "use_en": "macOS Computer Use helper (accessibility tree, background pointer/keyboard input, per-window screenshots, clipboard-restoring paste), renamed and bundled; parts adapt trycua/cua cua-driver (MIT)"
+    },
+    {
       "name": "Apache ECharts",
       "url": "https://echarts.apache.org",
       "license": "Apache-2.0",
@@ -118,6 +125,13 @@
       "license": "—",
       "use_zh": "数据库连接表单、ER 图位置保存与手工连线、看板卡片编辑面板的思路（未使用其代码）",
       "use_en": "Ideas for the DB connection form, stored ER layout with user-drawn edges and the card edit panel (no code used)"
+    },
+    {
+      "name": "thedotmack/claude-mem",
+      "url": "https://github.com/thedotmack/claude-mem",
+      "license": "Apache-2.0",
+      "use_zh": "跨对话记忆的设计思路（对话摘要 + 操作记录、新对话开头的最近对话时间线、搜索 → 时间线 → 取详情三步检索），未使用其代码",
+      "use_en": "Cross-chat memory design (chat summaries + observations, recent-chats timeline at session start, search → timeline → get); no code used"
     }
   ]
 }

@@ -29,6 +29,24 @@ export function isLocalHost(base: string): boolean {
 
 export type ChatModel = { providerId: string; provider: string; model: string };
 
+export type Account = { providerId: string; provider: string; name: string; username: string };
+/** New API account of the main model's provider (config.accounts, written when a key is chosen after login):
+ *  display name first, else the username. Undefined when the main provider has no logged-in account. */
+export function mainAccount(config: any): Account | undefined {
+  const pid = config?.roles?.main?.providerId;
+  if (!pid) return undefined;
+  const providers: any[] = config?.providers ?? [];
+  const nameOf = (id: string) => { const a = config?.accounts?.[id]; return (a?.displayName || a?.username || "").trim(); };
+  const base = (id: string) => String(providers.find((x) => x.id === id)?.baseURL ?? "").trim().replace(/\/+$/, "").toLowerCase();
+  // the main provider has no login of its own (added by key) → another provider on the same gateway address that has one
+  const own = nameOf(pid) ? pid : undefined;
+  const id = own ?? (base(pid) ? providers.find((x) => x.id !== pid && base(x.id) === base(pid) && nameOf(x.id))?.id : undefined);
+  if (!id) return undefined;
+  const a = config.accounts[id];
+  const p = providers.find((x) => x.id === id);
+  return { providerId: id, provider: p?.name || id, name: nameOf(id), username: a?.username ?? "" };
+}
+
 /** Chat models the user added (config.modelCache); in local-only mode only local ones (same as Swift allModels). */
 export function chatModels(config: any, ignoreLocalOnly = false): ChatModel[] {
   const local = !ignoreLocalOnly && !!config?.settings?.localOnly;

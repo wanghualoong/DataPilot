@@ -152,7 +152,7 @@ fn python(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let res = &r.result;
     let mut parts = vec![];
     if !r.stdout.is_empty() { parts.push(format!("stdout:\n{}", r.stdout)); }
-    let mut display = json!({"kind": "python", "code": a["code"], "stdout": r.stdout});
+    let mut display = json!({"kind": "python", "code": a["code"], "stdout": crate::text::truncate_middle(&r.stdout, 20_000)});   // the card stays light; the model gets the full text (spilled to a file when long)
     let v = &res["value"];
     if !v.is_null() {
         if v["type"] == "dataframe" {

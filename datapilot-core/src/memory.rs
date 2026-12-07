@@ -65,17 +65,49 @@ pub fn topics(d: &Path, limit: usize) -> Vec<Topic> {
     out
 }
 
-/// MEMORY.md as loaded into the prompt: 200 lines / 25k chars, with a note when cut (the file itself is untouched).
+/// MEMORY.md as loaded into the prompt, at most 200 lines / 25k chars (the file itself is untouched). When it is
+/// longer, the lines kept are: everything that is not a topic line (the consolidation's core block, headings), then
+/// topic lines ranked by use (.usage.json count) and recency (file mtime) — new topics are appended at the end of the
+/// file, so a plain head cut would drop exactly the newest ones. The rest stays reachable via recall / memory_search.
 pub fn load_index(d: &Path) -> Option<String> {
     let raw = std::fs::read_to_string(d.join("MEMORY.md")).ok()?;
     let text = raw.trim();
     if text.is_empty() { return None; }
-    let mut lines: Vec<&str> = text.split('\n').collect();
-    let mut cut = false;
-    if lines.len() > INDEX_MAX_LINES { lines.truncate(INDEX_MAX_LINES); cut = true; }
-    let mut s = lines.join("\n");
-    if s.chars().count() > INDEX_MAX_CHARS { s = s.chars().take(INDEX_MAX_CHARS).collect(); cut = true; }
-    if cut { s += &format!("\n\n> 注意：MEMORY.md 超过 {INDEX_MAX_LINES} 行 / {INDEX_MAX_CHARS} 字，只加载了前面部分。请合并或精简索引条目（正文放主题文件）。"); }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let fits = |ls: &[&str]| ls.len() <= INDEX_MAX_LINES && ls.iter().map(|l| l.chars().count() + 1).sum::<usize>() <= INDEX_MAX_CHARS;
+    if fits(&lines) { return Some(text.to_string()); }
+    let file_of = |l: &str| -> Option<String> {
+        let a = l.find("](")? + 2;
+        let b = l[a..].find(')')? + a;
+        Some(l[a..b].to_string()).filter(|f| f.ends_with(".md"))
+    };
+    let usage: serde_json::Value = std::fs::read_to_string(d.join(".usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let now = crate::text::now();
+    let mut topics: Vec<(f64, usize)> = vec![];
+    let mut keep: Vec<bool> = vec![false; lines.len()];
+    let (mut n, mut chars) = (0usize, 0usize);
+    for (i, l) in lines.iter().enumerate() {
+        match file_of(l) {
+            Some(f) => {
+                let uses = usage[&f]["count"].as_f64().unwrap_or(0.0);
+                let age = ((now - mtime(&d.join(&f))) / 86400.0).max(0.0);
+                topics.push(((1.0 + uses).ln() + 1.0 / (1.0 + age / 30.0), i));
+            }
+            None if n < INDEX_MAX_LINES / 2 => { keep[i] = true; n += 1; chars += l.chars().count() + 1; }
+            None => {}
+        }
+    }
+    topics.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let budget_lines = INDEX_MAX_LINES.saturating_sub(2);
+    let budget_chars = INDEX_MAX_CHARS.saturating_sub(200);
+    let mut dropped = 0;
+    for (_, i) in topics {
+        let c = lines[i].chars().count() + 1;
+        if n < budget_lines && chars + c <= budget_chars { keep[i] = true; n += 1; chars += c; } else { dropped += 1; }
+    }
+    let mut s: String = lines.iter().zip(&keep).filter(|(_, k)| **k).map(|(l, _)| *l).collect::<Vec<_>>().join("\n");
+    if chars > INDEX_MAX_CHARS { s = s.chars().take(budget_chars).collect(); }
+    s += &format!("\n\n> 另有 {dropped} 条记忆没有列在这里（按使用次数和新旧挑选了上面的条目）：与问题相关的会自动附上，也可以用 memory_search 查找。");
     Some(s)
 }
 
@@ -95,8 +127,13 @@ pub fn write(d: &Path, name: &str, description: &str, kind: &str, body: &str, fi
     std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
     let name = redact(name.trim());
     if name.is_empty() { return Err("memory name is required".into()); }
-    let mut f = file.map(|f| Path::new(f).file_name().and_then(|x| x.to_str()).unwrap_or(f).to_string()).unwrap_or_else(|| slug(&name) + ".md");
-    if !f.ends_with(".md") { f += ".md"; }
+    // an explicit file updates that topic; an empty one ("" or ".md", as some models pass) counts as none
+    let given = file.map(|f| Path::new(f).file_name().and_then(|x| x.to_str()).unwrap_or(f).trim().to_string())
+        .filter(|f| !f.trim_end_matches(".md").trim().is_empty());
+    let mut f = match given {
+        Some(mut f) => { if !f.ends_with(".md") { f += ".md"; } f }
+        None => free_file(d, &name),
+    };
     if f == "MEMORY.md" { f = "memory-index-topic.md".into(); }
     let desc = if description.is_empty() { crate::text::prefix(body, 80) } else { description.to_string() };
     let t = Topic { file: f.clone(), name, description: redact(&desc), kind: if TYPES.contains(&kind) { kind.into() } else { "project".into() },
@@ -105,6 +142,36 @@ pub fn write(d: &Path, name: &str, description: &str, kind: &str, body: &str, fi
     let line = format!("- [{}]({}) — {}", t.name, f, crate::text::prefix(&t.description.replace('\n', " "), 150));
     set_index_line(d, &f, Some(&line)).map_err(|e| e.to_string())?;
     Ok(t)
+}
+
+/// File for a new topic named `name`: its slug, or slug-2, slug-3… when that file holds a topic with another name
+/// (a topic with the same name is updated in place, as before) — two topics never share a file.
+fn free_file(d: &Path, name: &str) -> String {
+    let base = slug(name);
+    for i in 1..1000 {
+        let f = if i == 1 { format!("{base}.md") } else { format!("{base}-{i}.md") };
+        let Ok(text) = std::fs::read_to_string(d.join(&f)) else { return f };
+        if parse(&text, &f, 0.0).map(|t| t.name == name).unwrap_or(false) { return f; }
+    }
+    format!("{base}-{}.md", crate::text::short_id(6))
+}
+
+/// Topic files with an empty name (".md", written by older versions when a model passed an empty `file`; hidden from
+/// `topics` and overwritten by the next such write) get a real name, and their MEMORY.md line follows. Returns renames.
+pub fn repair(d: &Path) -> Vec<String> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+        let Some(f) = e.file_name().to_str().map(String::from) else { continue };
+        if !f.ends_with(".md") || !f.trim_end_matches(".md").trim().is_empty() { continue; }
+        let Ok(text) = std::fs::read_to_string(e.path()) else { continue };
+        let Some(t) = parse(&text, &f, 0.0) else { continue };
+        let to = free_file(d, &t.name);
+        if d.join(&to).exists() || std::fs::rename(e.path(), d.join(&to)).is_err() { continue; }
+        let _ = set_index_line(d, &f, None);
+        let _ = index_topic(d, &to);
+        out.push(format!("{f} → {to}"));
+    }
+    out
 }
 
 /// Add / refresh the MEMORY.md line of an existing topic file (after a restore copied it in).
@@ -162,5 +229,43 @@ mod tests {
         assert!(load_index(&d).unwrap().contains(&t.file));
         delete(&d, &t.file).unwrap();
         assert!(topics(&d, 10).is_empty());
+    }
+    #[test]
+    fn chinese_names_never_overwrite() {
+        let d = std::env::temp_dir().join(format!("dpmem-{}", crate::text::short_id(6)));
+        let a = write(&d, "ERP 项目选择方法", "a", "feedback", "规则 A", Some("")).unwrap();
+        let b = write(&d, "报表导出口径", "b", "feedback", "规则 B", Some(".md")).unwrap();
+        assert_eq!(a.file, "erp-项目选择方法.md");
+        assert_eq!(b.file, "报表导出口径.md");
+        // same slug, different name → numbered file; same name → updated in place
+        assert_eq!(write(&d, "报表-导出口径", "c", "feedback", "规则 C", None).unwrap().file, "报表-导出口径.md");
+        assert_eq!(write(&d, "报表 导出口径", "e", "feedback", "规则 E", None).unwrap().file, "报表-导出口径-2.md");
+        assert_eq!(write(&d, "报表 导出口径", "e2", "feedback", "规则 E2", None).unwrap().file, "报表-导出口径-2.md");
+        assert_eq!(topics(&d, 10).len(), 4);
+        // an old ".md" topic gets a real name and its index line follows
+        std::fs::write(d.join(".md"), "---\nname: 旧记忆\ndescription: x\ntype: user\n---\n\nbody\n").unwrap();
+        let idx = std::fs::read_to_string(d.join("MEMORY.md")).unwrap() + "- [旧记忆](.md) — x\n";
+        std::fs::write(d.join("MEMORY.md"), idx).unwrap();
+        assert_eq!(repair(&d), vec![".md → 旧记忆.md".to_string()]);
+        let idx = load_index(&d).unwrap();
+        assert!(idx.contains("](旧记忆.md)") && !idx.contains("](.md)"));
+        assert_eq!(topics(&d, 10).len(), 5);
+        assert!(repair(&d).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn long_index_keeps_newest_and_core() {
+        let d = std::env::temp_dir().join(format!("dpmemidx-{}", crate::text::short_id(6)));
+        for i in 0..260 { write(&d, &format!("规则{i:03}"), &format!("说明 {i}"), "project", "x", None).unwrap(); }
+        // core block written by consolidation sits at the top
+        let idx = std::fs::read_to_string(d.join("MEMORY.md")).unwrap();
+        std::fs::write(d.join("MEMORY.md"), format!("<!-- core:start -->\n## 核心口径\n- GMV 只算已支付\n<!-- core:end -->\n\n{idx}")).unwrap();
+        let old = d.join("规则000.md");
+        std::fs::File::options().write(true).open(&old).unwrap().set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(300 * 86400)).unwrap();
+        let s = load_index(&d).unwrap();
+        assert!(s.lines().count() <= INDEX_MAX_LINES + 2, "{}", s.lines().count());
+        assert!(s.contains("GMV 只算已支付") && s.contains("规则259") && s.contains("另有"));
+        assert!(!s.contains("[规则000]"), "the oldest unused topic is the one left out");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

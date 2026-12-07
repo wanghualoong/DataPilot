@@ -1,18 +1,36 @@
 # 待办（TODO）
 
-## Computer Use（暂缓，2026-11-10 列入）
-现状：已实现 `computer` 工具（AX 控件树 + 截图坐标），默认关闭；询问 / 自动模式下每一步都要审批，计划模式禁止，子 agent 不可用；⌃⌥⎋ 急停；敏感 App 黑名单；每轮步数上限 `computerMaxStepsPerTurn` 已生效。详见 `11-browser-computer-use.md`。
+## 定时任务（以后单独设计，2026-11-27 列入）
+- [ ] 按 cron 表达式定时运行一个会话任务（如「每周一 9:00 刷新看板并生成周报」）。要点：DataPilot 需开着或常驻后台才能触发；多窗口 / 多会话时同一任务只跑一次（文件锁）；应用关闭期间错过的一次性任务在下次启动时提示；周期任务按当前时间加抖动算下次触发，不集中补跑。
+
+## 本地模型工具调用的 usage 缺失（暂不处理，2026-11-28 列入）
+- [ ] 现象：经 New API 网关调用 xinference 部署的模型时，流式回复如果以工具调用结束（finish_reason=tool_calls），上游没有发出 usage 分片（全是 "usage": null）；New API 于是用自己的估算兜底（带 claude_cache_creation_* 字段，prompt_tokens 偏少约 500，cached_tokens 恒为 0）。文字回答（stop）的 usage 正常透传。后端实际照常命中前缀缓存，只是这几次显示的 token 数和命中数不准。
+- 不是 New API 的缺陷：上游给了 usage 它就原样转发，没给才估算，没有可改的配置。
+- 解决办法（任选其一）：
+  1. xinference：工具调用的流式响应结尾也补发 usage 分片（先看新版本是否已修，否则提 issue 或打补丁）；
+  2. 换成 vLLM 自带的 OpenAI 服务（`--enable-auto-tool-choice --tool-call-parser …`），流式工具调用带 usage，参数也逐字返回（顺带解决长参数工具调用长时间无输出）。
+- DataPilot 侧已做（0.1.15）：识别网关估算的 usage，不再误报 cache_drop。复现脚本与抓包样本在 docs-local/（不进 git）。
+
+## Computer Use（0.3.0 重写，2026-12-05）
+现状：改用 DSH 的 macOS 组件（第三方 MIT 代码，放在 `third_party/dsh-cua-macos`）。宿主层按 Codex 的风格设计：按应用操作、后台进行、操作后自动返回差异、支持 steps 批量执行；每个应用使用前单独授权；⌃⌥⎋ 是全局急停。详见 `11-browser-computer-use.md`。
+- [ ] **0.3.0 实测**：用 Numbers / Excel / 备忘录 / Finder，分别比较 qwen、DeepSeek、视觉模型的效果，并与 0.2.0、Codex、Claude 对比。
+- [ ] **Windows**：接入 DSH 的 C# 组件（0.3.x）。
+- [x] **sheet_format 真机测试**（2026-12-06）：新建工作簿上设表头加粗 / 填充 / 字体色 / 居中、百分比格式、按列降序排序、筛选、自动列宽、冻结首行，逐项读回属性核对通过（`real_excel_format`）。
+- [ ] **Word / PowerPoint 脚本接口**：Office 自带的 AppleScript 导出 PDF 会因沙箱弹授权框而卡住，暂不用；需要时再看 Word / PowerPoint 的读写脚本。
+- [ ] **Windows 上的 office 工具**：LibreOffice MSI 安装、渲染、重算尚未在 Windows 真机上跑过（见 21 清单）；Windows 上 soffice 没有沙箱，以后可放进 AppContainer。
+- [ ] **0.3.0 对外发布**：还没打 `DP_PUBLIC=1` 的公开安装包，也没运行 `scripts/publish.sh`。
+- [x] **Office 文件检查**（0.3.0）：office 工具（render / convert / recalc），LibreOffice 按需下载。
 
 待做：
 - [ ] **真机验证**：授予「辅助功能」+「屏幕录制」后，用备忘录、Finder、Excel/Numbers 各走一遍（打开 App → 读控件树 → 点击/输入 → 截图回传）。
 - [ ] **签名**：换成 Developer ID 签名。现在是临时签名，每次重新打包后系统都要重新授权。
-- [ ] **控件树范围**：目前只读前台 App 的焦点窗口和菜单栏；支持指定 App / 窗口、多窗口和弹出层。
+- [x] **控件树范围**（0.3.0：可指定应用 / 窗口）：目前只读前台 App 的焦点窗口和菜单栏；支持指定 App / 窗口、多窗口和弹出层。
 - [ ] **多显示器**：截图和坐标换算目前只按主显示器处理。
-- [ ] **与 Codex 对齐**：对比 Codex / Claude computer use 的动作集和提示词（如窗口切换、按 App 名聚焦、剪贴板读写），补齐缺的动作。
-- [ ] **审批体验**：同一 App 内的连续低风险动作（滚动、聚焦）支持「本 App 本轮允许」，减少逐步点批准。
+- [x] **与 Codex 对齐**（0.3.0）：对比 Codex / Claude computer use 的动作集和提示词（如窗口切换、按 App 名聚焦、剪贴板读写），补齐缺的动作。
+- [x] **审批体验**（0.3.0：按应用授权 + steps）：同一 App 内的连续低风险动作（滚动、聚焦）支持「本 App 本轮允许」，减少逐步点批准。
 - [ ] **端到端测试**：用测试 App 或 AX mock 做自动化测试，覆盖 open_app → ax_press → ax_set_value。
 - [ ] **实测反馈（2026-11-12，Rust 核心）**：授权后截图、读控件树可用；整体操作效果一般，尤其是 Excel（单元格定位、输入）。
-- [ ] **急停后卡忙**：⌃⌥⎋ 急停后界面一直显示“忙”，过一会才恢复；需查 turn/cancel 在模型流式输出 / computer 动作 / 审批等待时的退出路径。
+- [x] **急停后卡忙**（0.3.0 修复）：⌃⌥⎋ 改为 Tauri 全局快捷键，停止所有正在运行的对话；停止后不再做回合末的上下文压缩（之前会多等一次模型调用）；computer 动作停止时直接结束 helper 连接。
 - [x] **签名（本机）**：build_app.sh 无 Developer ID 时自动用 Apple Development 证书签名（App + datapilot-core），重新打包后授权不再丢失；“授权”按钮直接打开对应的系统设置页（2026-11-12）
 
 ## 模型速度（暂缓）
@@ -82,3 +100,5 @@
 - [x] M4-D 切换（2026-11-15）：`scripts/build_dmg.sh` 改打 Tauri 版；删除 `App/`、`Packages/AgentCore`、`project.yml`、Xcode 工程、`build_app.sh`（备份 `build/backup/pre-swiftui-removal-20261115.tgz`）
 - [x] 深色 / 浅色手动切换（跟随系统 / 浅色 / 深色）与新增斜杠命令 /context /fork /review /doctor /remember /copy /permissions /settings /todos（2026-11-17；核心新增 `session/context`、`session/fork`、`app/doctor`）
 - [x] 压缩改进（2026-11-17，参照 Codex 源码）：保留用户原话（≤20k）、总结请求超长时删旧重试、压缩上限 `compactTokenLimit`、摘要模型可选 `compactModel`、上下文窗口从 /models 与报错中自动识别；token 估算按网关实测校准、真实用量跨重启保留
+- [x] 0.2.0 跨对话记忆与记忆规模（2026-12-01）：记忆检索表（不再只看最新 200 条）、MEMORY.md 截断修复、操作记录、对话摘要、项目内「最近的对话」、history_search 按项目 + history_get、抽取失败存盘重试；见 04-memory
+- [ ] 记忆第二批：长期没用到的推断类记忆移到 archive/（仍可检索）；每日整理按相似主题分组；记忆绑定数据指纹，数据变了提示核实

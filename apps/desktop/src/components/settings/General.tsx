@@ -152,6 +152,26 @@ function Chrome() {
   );
 }
 
+function LibreOffice() {
+  const [st, setSt] = useState<any>();
+  const [busy, setBusy] = useState(false);
+  const notice = useApp((s) => s.notice);
+  const load = () => core.request("office/status").then(setSt).catch(() => {});
+  useEffect(() => { load(); }, []);
+  return (
+    <section>
+      <h4>LibreOffice</h4>
+      <div className="row small">
+        <span className="grow">{st?.path ? "✓ " : L("未安装（office 工具检查 Word / PPT / Excel 排版、转换格式、重算公式时需要；首次使用时会询问）", "Not installed (the office tool needs it to check Word / PowerPoint / Excel layout, convert and recalculate; asked on first use)")}
+          {st?.path && <span className="muted">{st.path}</span>}</span>
+        {!st?.path && <button disabled={busy} onClick={async () => { setBusy(true); await core.request("office/install").catch((e) => useApp.getState().fail(e)); setBusy(false); load(); }}>
+          {busy ? "…" : L("下载 LibreOffice（约 300 MB）", "Install LibreOffice (~300 MB)")}</button>}
+      </div>
+      {busy && notice && <div className="muted small">{notice}</div>}
+    </section>
+  );
+}
+
 export function General() {
   const s = useApp((x) => x.config?.settings) ?? {};
   const [info, setInfo] = useState<any>();
@@ -199,6 +219,7 @@ export function General() {
       <DocParse />
       <Proxy />
       <Chrome />
+      <LibreOffice />
       <BackupSection />
       {info && (
         <section>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>DataPilot 在你开启 Computer Use 后，通过 Excel 的脚本接口读写单元格。/ DataPilot reads and writes Excel cells through Excel scripting when Computer Use is on.</string>
+</dict>
+</plist>

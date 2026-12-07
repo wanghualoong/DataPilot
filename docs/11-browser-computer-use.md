@@ -20,17 +20,41 @@
 - 设置 → 扩展 → “添加 Playwright MCP（本机 Chrome）”一键添加 `npx @playwright/mcp@latest`；也可添加任意 stdio/HTTP 服务器。
 - 工具注册为 `mcp__<server>__<tool>`，风险 external（MCP 服务器在沙箱外运行）→ 默认逐次审批，可设“总是允许”。输出包裹 `<untrusted_tool_output>`。
 
-## 4. Computer Use `computer`（默认关闭）
-- 实现：`Extensions/ComputerUse.swift`（App 进程内运行，不在沙箱中）。
-- 开启：设置 → 扩展 → 允许控制电脑，并授予“辅助功能”与“屏幕录制”权限。
-- **AX 结构化模式（所有模型）**：`ax_snapshot` 读取前台应用焦点窗口与菜单栏控件树（AXUIElement），分配 `aN` ref；`ax_press` / `ax_set_value` / `open_app`。
-- **视觉模式（Qwen-VL 等）**：`screenshot`（ScreenCaptureKit，排除本 App 窗口）+ 坐标动作 `left_click double_click right_click mouse_move left_click_drag type key scroll wait terminate`，动作名与 Qwen 官方 cookbook `computer_use` 一致。坐标模式在模型能力中配置：`relative1000`（Qwen3-VL，0–1000）或 `absolutePixels`（Qwen2.5-VL，截图像素）。
-- 每个动作后自动回传新截图（视觉模型）或新控件树（文本模型）；上下文中只保留最近 3 张截图。
-- 安全：
-  - 除 ax_snapshot/screenshot/wait 外每步 external → 审批；
-  - 每轮改变状态的电脑操作有上限（设置 `computerMaxStepsPerTurn`，默认 40；截图 / 控件树 / 等待不计数），到达上限返回错误并提示模型向用户汇报；
-  - 计划模式下禁止；子 agent 不能使用 computer；
-  - 执行期间屏幕边缘红框 + 提示条；
-  - **⌃⌥⎋ 急停**（全局监听需辅助功能权限，App 内始终有效）：置停止标志、取消当前回合；
-  - 黑名单：钥匙串、系统设置、Passwords、1Password、Bitwarden（前台为这些应用时拒绝任何输入动作）；
-  - ad-hoc 签名重建后需重新授权（Developer ID 签名可解决）。
+## 4. Computer Use `computer`（默认关闭，0.3.0 重写）
+- **结构**：
+  - 原生层用 DeepSeek Harness 的 macOS Computer Use 组件（MIT，commit 841f76d3，放在 `third_party/dsh-cua-macos`，改名为「DataPilot Computer Use」）。
+  - `scripts/build_cua_helper.sh` 编译并签名为独立的 `DataPilot Computer Use.app`，打包时放进 `DataPilot.app/Contents/Helpers/`。
+  - 系统权限（辅助功能 / 屏幕录制）授予这个组件，不授予 DataPilot 本身。
+- **宿主层**：`datapilot-core/src/tools/computer.rs`。
+  - 每个对话启动一个组件的 stdio 代理，用 JSON 行通信（`{id, method, params}` → `{id, result | error}`）。
+  - 应用句柄、窗口、快照编号、截图尺寸都由宿主保存，模型看不到。
+  - 停止回合时直接结束这个连接，组件随即取消正在进行的操作，并松开按住的键和鼠标键。
+  - 对话关闭时也结束连接。
+- **模型接口**（参照 Codex 的风格：按应用名操作，后台进行，不抢用户的鼠标）：
+  - `list_apps`（带 `query` 时搜索已安装的应用）、`get_app_state`（控件树 + 编号；视觉模型另附窗口截图）。
+  - 按控件编号：`click`、`set_value`、`select_text`、`perform_action`。
+  - 键盘与鼠标：`type_text`、`paste`、`press_key`、`scroll`、`drag`；另有 `activate`、`wait`。
+  - `steps`：一次最多执行 20 步，遇到失败就停止。
+  - 会改变界面的操作执行完后，自动返回控件树差异（视觉模型再附一张新截图）。
+  - 未运行的应用会自动在后台启动，并等待它的窗口出现。
+  - 坐标相对于应用窗口：`relative1000` 取 0–1000，`absolutePixels` 用最近一张截图的像素。
+- **授权**：
+  - 每个应用在一个对话里第一次使用时弹出卡片，可选「本对话允许 / 总是允许 / 拒绝」。授权按组件给出的 authorization id 识别，即应用的代码身份。
+  - 「总是允许」保存在 `computer_apps.json`，可以在 设置 → 扩展 → Computer Use 中撤销。
+  - 用户拒绝后，本对话内不会再询问这个应用。
+- **安全**：
+  - 会改变界面的操作属于 external 风险，按权限模式审批；计划模式禁止，子 agent 不可用。
+  - 每轮改变状态的操作有上限（`computerMaxStepsPerTurn`，默认 40）。
+  - 拒绝操作：浏览器（网页一律用 browser 工具）、钥匙串、密码管理器、系统设置，以及 DataPilot 自己。
+  - 提示词 `prompts/computer_use.md` 只在开启时加入，本地模型用英文版。内容包括：哪些操作要先问用户、哪些交给用户自己做、出现密码框或安全输入、意外弹窗、锁屏、用户正在操作时立即停止；还有各错误码的处理方式。
+  - **⌃⌥⎋ 急停**：Tauri 全局快捷键，其他应用在前台时也有效，停止所有正在运行的对话。
+- **与 0.2.0 的区别**：
+  - 0.2.0 只能读前台应用、用全局 CGEvent 模拟输入。现在可以指定应用和窗口；输入直接投递给目标进程，不移动用户的鼠标。
+  - 执行操作后自动返回差异；改为按应用授权；支持批量执行步骤。
+- **Excel 脚本接口**（`sheet_read` / `sheet_write` / `sheet_format`，`tools/excel.applescript`）：
+  - Codex 用 Excel 插件做结构化读写，在 macOS 上对应的是 Excel 的 AppleScript 接口：直接读写单元格，不需要前台、名称框或粘贴。
+  - `sheet_write` 遇到非空的目标区域会拒绝写入（除非 `overwrite`），写完自动读回。
+  - `sheet_format` 可设数字格式、加粗、填充、字体颜色、对齐、换行、自动列宽、筛选、排序、冻结表头。
+  - 图表不走脚本（Excel 的图表 AppleScript 不稳定），改用 openpyxl 在文件里生成原生图表。
+  - 应用需要 Apple Events 权限（`entitlements.plist` + `NSAppleEventsUsageDescription`），第一次使用时系统会询问是否允许控制 Excel。
+- **Windows**：暂时隐藏这个工具，计划在 0.3.x 接入 DSH 的 C# 组件。

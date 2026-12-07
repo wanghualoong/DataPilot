@@ -44,7 +44,7 @@ pub(crate) fn chrome_or_install(c: &ToolCtx, notes: &mut Vec<String>) -> Option<
 }
 
 /// Large downloads: connect / per-read timeouts instead of one overall deadline; proxy as for web_fetch.
-fn download_agent(c: &ToolCtx, url: &str) -> Result<ureq::Agent, String> {
+pub(crate) fn download_agent(c: &ToolCtx, url: &str) -> Result<ureq::Agent, String> {
     let tls = native_tls::TlsConnector::new().map_err(|e| e.to_string())?;
     let mut b = ureq::AgentBuilder::new().tls_connector(Arc::new(tls)).timeout_connect(Duration::from_secs(30)).timeout_read(Duration::from_secs(60));
     if let Some(p) = proxy_for(c, url) { if let Ok(px) = ureq::Proxy::new(&p) { b = b.proxy(px); } }

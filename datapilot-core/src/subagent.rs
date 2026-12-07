@@ -16,7 +16,7 @@ use crate::types::{ChatMessage, ModelRef, Role};
 
 /// Tools a sub-agent never gets (no nesting, no UI-blocking interaction).
 pub const FORBIDDEN: &[&str] = &["agent", "subagent", "exit_plan_mode", "ask_user", "todo_write", "save_skill", "computer", "memory_forget"];
-pub const READ_ONLY: &[&str] = &["data_schema", "sql_query", "list_files", "read_file", "grep", "glob", "memory_search", "history_search", "skill"];
+pub const READ_ONLY: &[&str] = &["data_schema", "sql_query", "list_files", "read_file", "grep", "glob", "memory_search", "history_search", "history_get", "skill"];
 
 #[derive(Clone, Debug)]
 pub struct AgentType {
@@ -174,7 +174,8 @@ impl Agent {
         m.capabilities = Some(caps);
 
         let tools: Vec<&crate::tools::Tool> = ty.tools.iter().filter(|t| !FORBIDDEN.contains(&t.as_str())).filter_map(|t| self.registry.get(t)).collect();
-        let specs: Vec<_> = tools.iter().map(|t| t.spec()).collect();
+        let en = self.is_local(&m, &client.provider.base_url);
+        let specs: Vec<_> = tools.iter().map(|t| t.spec_for(en)).collect();
         // analyst: own Python namespace on the same kernel process (shared DuckDB)
         let kernel = ty.tools.iter().any(|t| t == "python").then(|| {
             let base = s.kernel.ns.clone().unwrap_or_else(|| s.id.clone());

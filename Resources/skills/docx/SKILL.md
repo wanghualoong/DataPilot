@@ -4,7 +4,7 @@ description: "Use this skill whenever the user wants to create, read, edit, or m
 license: Complete terms in LICENSE.txt
 ---
 
-> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. Read: `read_file` on the .docx (→ Markdown, tables included) or `data_import` to load its tables into DuckDB. Create/edit: prefer **python-docx** in the `python` tool (bundled). docx-js needs node (only if `node` exists on this Mac). pandoc / LibreOffice are NOT bundled — use only if found on PATH, otherwise skip that step and say so.
+> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. Read: `read_file` on the .docx (→ Markdown, tables included) or `data_import` to load its tables into DuckDB. Create/edit: prefer **python-docx** in the `python` tool (bundled). docx-js needs node (only if `node` exists on this Mac). pandoc is NOT bundled. **LibreOffice: never call `soffice` / `scripts/office/soffice.py` from python or bash** (sandbox blocks it) — use the `office` tool instead: `office(action="render", path="outputs/x.docx")` returns page images + page text (check every page for overflow, cut-off text, overlapping or off-page tables, missing glyphs, blank pages; fix and render again); `office(action="convert", path="old.doc", to="docx")` for legacy .doc. The tool asks the user once to download LibreOffice; if declined, skip the visual check and say so.
 
 
 # DOCX creation, editing, and analysis

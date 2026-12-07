@@ -116,7 +116,17 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
+            // ⌃⌥⎋ emergency stop, also while another app is in front (Computer Use): the UI stops every running chat.
+            // Registered here so a shortcut taken by another app only logs instead of failing startup.
+            {
+                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+                let stop = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Escape);
+                if let Err(e) = app.global_shortcut().on_shortcut(stop, |app, _, e| {
+                    if e.state == ShortcutState::Pressed { let _ = app.emit("emergency-stop", ()); }
+                }) { eprintln!("emergency-stop shortcut: {e}"); }
+            }
             let exe_dir = std::env::current_exe()?.parent().map(|p| p.to_path_buf()).unwrap_or_default();
             let layout = core::Layout::locate(&exe_dir, app.path().resource_dir().ok());
             let handle = app.handle().clone();

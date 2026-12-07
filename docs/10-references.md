@@ -16,6 +16,9 @@
 | openai/codex `codex-rs/memories`、`windows-sandbox-rs` | Apache-2.0，读过 README / 模板 / 模块结构 | 无用信息门槛、抹掉密钥、usage_count 保留策略、整合差异；Windows 受限令牌 + ACL + WFP |
 | microsoft/playwright-mcp | Apache-2.0 | 浏览器 snapshot + ref 交互方式 |
 | QwenLM/Qwen3-VL cookbook | Apache-2.0 | `computer_use` 动作定义 |
+| deepseek-ai/deepseek-harness（`packages/experimental/cua-macos/native`，commit 841f76d3） | MIT，**代码直接使用**（改名后放在 `third_party/dsh-cua-macos`，保留原许可） | 0.3.0 Computer Use 的 macOS 辅助程序：控件树与差异、后台点击 / 输入、窗口截图、粘贴恢复剪贴板、锁屏与按住键鼠的释放；上层授权、坐标换算、错误码约定和提示词按其设计用 Rust 重写 |
+| thedotmack/claude-mem | Apache-2.0，只看设计 | 0.2.0 跨对话记忆：对话摘要 + 操作记录、新对话开头的最近对话时间线、搜索 → 时间线 → 取详情三步检索 |
+| ChatGPT 桌面版 Computer Use（Codex） | 官方文档 + 安装包内的技能说明（只读） | 以 App 名 + 控件编号操作的简单接口、默认返回变化部分、敏感操作确认分类 |
 | QuantumNous/new-api | 开源 | `/v1/chat/completions`、`/v1/embeddings`、`/v1/rerank` 转发 |
 
 ## 2. cablate 分析中提炼的设计要点 → DataPilot 做法

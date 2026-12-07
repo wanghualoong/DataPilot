@@ -32,6 +32,7 @@ writeFileSync(join(support, "config.json"), JSON.stringify({
   providers: [{ id: "golden", name: "golden", baseURL: `http://127.0.0.1:${llmPort}`, proxyMode: "none" }],
   roles: { main: { providerId: "golden", model: "golden-model" } },
   modelCache: { golden: ["golden-model"] },
+  accounts: { golden: { username: "e2e-user", displayName: "测试账号" } },   // sidebar account chip (0.1.16 white screen)
   settings: { memoryEnabled: false, defaultMode: c.mode ?? "ask", externalSkillsEnabled: false },
 }));
 
@@ -93,6 +94,7 @@ try {
   await sleep(1500);
   const title = await page.locator(".chead h2").innerText();
   check(title !== "新会话", `标题已更新：${title}`);
+  check((await page.locator(".acctbtn").filter({ hasText: "测试账号" }).count()) === 1, "左下角显示已登录账号");
   await newChat();
   await page.locator(".srow").filter({ hasText: title }).click();
   await page.locator(".tool").first().waitFor({ timeout: 10000 });

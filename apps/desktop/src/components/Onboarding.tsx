@@ -124,13 +124,16 @@ export function QuickLogin() {
   const config = useApp((s) => s.config);
   const PRESETS = presets(useApp((s) => s.defaults));
   const close = () => useApp.setState({ quickLogin: false });
+  // switch account (sidebar): go straight to the login of that provider, with cleared gateway cookies
+  const target = useApp((s) => (typeof s.quickLogin === "object" ? s.quickLogin : undefined));
+  const pre = target?.providerId ? (config?.providers ?? []).find((p: any) => p.id === target.providerId) : undefined;
   // existing remote providers first, then presets with a URL (no local ones)
   const choices: { name: string; url: string }[] = [];
   for (const p of config?.providers ?? []) if (!isLocalHost(p.baseURL) && !choices.some((c) => normURL(c.url) === normURL(p.baseURL))) choices.push({ name: p.name, url: p.baseURL });
   for (const p of PRESETS) if (p.baseURL && !isLocalHost(p.baseURL) && !choices.some((c) => normURL(c.url) === normURL(p.baseURL))) choices.push({ name: p.providerName, url: p.baseURL });
   const [baseURL, setBaseURL] = useState(choices[0]?.url ?? "");
-  const [prov, setProv] = useState<any>();
-  const [step, setStep] = useState<"url" | "login" | "pick">("url");
+  const [prov, setProv] = useState<any>(pre);
+  const [step, setStep] = useState<"url" | "login" | "pick">(pre ? "login" : "url");
   const valid = (() => { try { return !!new URL(baseURL.trim()).host; } catch { return false; } })();
 
   const next = () => {
@@ -144,9 +147,10 @@ export function QuickLogin() {
   const used = async () => {
     const cfg = useApp.getState().config;
     await patch({ providers: [...(cfg?.providers ?? []).filter((p: any) => p.id !== prov.id), prov] });
+    if (pre) { close(); return; }   // switching account keeps the chosen models
     setStep("pick");
   };
-  if (step === "login") return <NewAPILogin provider={prov} onClose={close} onUsed={used} />;
+  if (step === "login") return <NewAPILogin provider={prov} onClose={close} onUsed={used} fresh={!!target?.fresh} />;
   if (step === "pick") return <ModelPicker provider={prov} fresh onClose={async (saved) => { if (saved) await ensureMainModel(prov.id); close(); }} />;
   return (
     <div className="modal" onClick={close}>

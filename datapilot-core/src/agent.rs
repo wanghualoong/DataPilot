@@ -43,6 +43,7 @@ impl Core {
         let index = Arc::new(crate::index::Index::open(&paths.app_support.join("index.sqlite"))?);
         let app_db = paths.app_support.join("app.sqlite");
         let ui = Arc::new(crate::ui::UiDb::open(&paths.app_support)?);
+        for r in crate::memory::repair(&crate::memory::user_dir(&paths.app_support)) { eprintln!("memory file renamed: {r}"); }
         if app_db.exists() {
             let (q, d) = index.import_legacy(&app_db);
             if q + d > 0 { eprintln!("imported {q} Q-SQL examples and {d} datasets from app.sqlite"); }
@@ -136,6 +137,7 @@ impl Core {
         std::fs::create_dir_all(workspace.join("uploads")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         if let Some(r) = &project_root {
+            for x in crate::memory::repair(&crate::memory::project_dir(r)) { eprintln!("memory file renamed: {x}"); }
             let pj = r.join(".datapilot/project.json");
             if !pj.exists() {
                 let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
@@ -171,9 +173,10 @@ impl Core {
         let fast = cfg.roles.fast.clone();
         let fast_client = fast.as_ref().and_then(|f| self.client_for(f).ok()).map(Arc::new);
         let memory_cursor = context.len();
-        Ok(Agent { shared, registry: self.registry.clone(), model, fast, client, fast_client, context, last_injected: None,
-                   last_context_tokens: last_tokens, compact_failures: 0, notes, recalled_files: HashSet::new(), recalled_bytes: 0,
-                   recall_rx: Mutex::new(None), memory_cursor, after_turn_slot: Arc::new(Mutex::new((false, None))) })
+        Ok(Agent { shared, registry: self.registry.clone(), model, fast, client, fast_client, context, ctx_blocks: vec![], ctx_appended: 0, memory_frozen: Mutex::new(None),
+                   last_context_tokens: last_tokens, compact_failures: 0, cache_base: None, notes, recalled_files: HashSet::new(), recalled_bytes: 0,
+                   recall_rx: Mutex::new(None), memory_cursor, after_turn_slot: Arc::new(Mutex::new((false, None, vec![]))), loaded_mcp: Mutex::new(vec![]),
+                   recent_chats: Mutex::new(None) })
     }
 }
 
@@ -185,9 +188,17 @@ pub struct Agent {
     pub(crate) client: Arc<Client>,
     pub(crate) fast_client: Option<Arc<Client>>,
     pub context: Vec<ChatMessage>,
-    last_injected: Option<String>,
+    /// Per-turn context blocks (key, text) as the live context currently states them, and the tokens of the update
+    /// messages appended since the last full injection (append-only context keeps the server's prefix cache).
+    ctx_blocks: Vec<(String, String)>,
+    ctx_appended: usize,
+    /// Memory indexes of the system prompt, frozen for the session (until compaction): a memory written mid-session
+    /// would otherwise change the system prompt and invalidate the whole prefix cache. New topics still come via recall.
+    memory_frozen: Mutex<Option<String>>,
     last_context_tokens: usize,
     compact_failures: u32,
+    /// prefix-cache baseline of the previous model call (cache diagnostics, core.log)
+    cache_base: Option<CacheState>,
     pub notes: Arc<SessionNotes>,
     /// Project memory topics already surfaced by recall in the live context, and their bytes (reset on compaction).
     recalled_files: HashSet<String>,
@@ -195,11 +206,18 @@ pub struct Agent {
     recall_rx: Mutex<Option<Receiver<Vec<recall::Picked>>>>,
     memory_cursor: usize,
     /// (running, pending job) of the background after-turn worker
-    after_turn_slot: Arc<Mutex<(bool, Option<AfterTurnJob>)>>,
+    /// (worker running, pending job, messages whose extraction failed once: retried with the next turn)
+    after_turn_slot: Arc<Mutex<(bool, Option<AfterTurnJob>, Vec<ChatMessage>)>>,
+    /// MCP tools loaded by tool_search (offered after the others, in load order)
+    loaded_mcp: Mutex<Vec<String>>,
+    /// Recent chats of this project, computed once per session (stable context → prefix cache kept).
+    recent_chats: Mutex<Option<Option<String>>>,
 }
 
 struct AfterTurnJob {
     update_notes: bool, extract: bool, memory_on: bool, est: usize, snapshot: Vec<ChatMessage>, new_msgs: Vec<ChatMessage>,
+    /// carries messages of an earlier failed extraction (a second failure drops them)
+    retried: bool,
     project: Option<PathBuf>, sid: String, kernel: Option<KernelClient>, emit: Emit,
 }
 
@@ -228,24 +246,72 @@ impl Agent {
         if let Some(c) = crate::subagent::catalog(p, self.shared.project_root.as_deref()) { parts.push(c); }
         if let Some(i) = prompt::instruction_block(&p.app_support, self.shared.project_root.as_deref()) { parts.push(i); }
         if s.memory_enabled {
-            if let Some(u) = prompt::user_memory_block(p) { parts.push(u); }
-            if let Some(r) = &self.shared.project_root { parts.push(prompt::project_memory_block(p, r)); }
+            let mut frozen = self.memory_frozen.lock().unwrap();
+            let m = frozen.get_or_insert_with(|| {
+                let mut v = vec![];
+                if let Some(u) = prompt::user_memory_block(p) { v.push(u); }
+                if let Some(r) = &self.shared.project_root { v.push(prompt::project_memory_block(p, r)); }
+                v.join("\n\n")
+            });
+            if !m.is_empty() { parts.push(m.clone()); }
         }
         if mode == Mode::Plan { parts.push(prompt::prompt(p, "plan_mode")); }
+        // Computer Use rules (confirmations, hand-overs, refusals) only when the tool is offered
+        if cfg!(target_os = "macos") && s.computer_use_enabled && mode != Mode::Plan {
+            parts.push(prompt::prompt(p, if self.local_model() { "computer_use_en" } else { "computer_use" }));
+        }
         parts.join("\n\n")
     }
 
-    /// Tools offered to the model this round (built-in, then MCP).
+    /// Tools offered to the model this round (built-in, then MCP). Local models get the English descriptions.
     fn tool_specs(&self, mode: Mode) -> Vec<crate::types::ToolSpec> {
+        let en = self.local_model();
         let mut specs: Vec<_> = self.registry.tools.iter()
             .filter(|t| t.name() != "computer" || self.shared.settings.computer_use_enabled) // off by default: not offered
-            .filter(|t| mode != Mode::Plan || t.contract.plan_mode || t.name() == "exit_plan_mode").map(|t| t.spec()).collect();
+            .filter(|t| mode != Mode::Plan || t.contract.plan_mode || t.name() == "exit_plan_mode").map(|t| t.spec_for(en)).collect();
         // a model without image input gets nothing from screenshots: don't offer the browser's (each one wastes a round)
         if !self.model.caps().supports_vision {
             for s in specs.iter_mut().filter(|s| s.name == "browser") { without_screenshot(s); }
         }
-        if mode != Mode::Plan { specs.extend(crate::mcp::tools().iter().map(|t| t.spec())); }
+        // MCP tools after the built-in ones, sorted by name: the same tool list every round (servers connect in any
+        // order), so the request prefix stays identical and the gateway's prefix cache keeps hitting
+        if mode != Mode::Plan {
+            let mut mcp: Vec<_> = crate::mcp::tools().iter().map(|t| t.spec()).collect();
+            mcp.sort_by(|a, b| a.name.cmp(&b.name));
+            mcp.dedup_by(|a, b| a.name == b.name);
+            // many / large MCP tools: offer only tool_search; tools it loads are appended at the end (prefix unchanged)
+            if defer_mcp(mcp.iter().map(spec_tokens).sum(), self.model.caps().context_window) {
+                specs.push(tool_search_spec(&mcp));
+                for n in self.loaded_mcp.lock().unwrap().iter() {
+                    if let Some(s) = mcp.iter().find(|s| &s.name == n) { specs.push(s.clone()); }
+                }
+            } else {
+                specs.extend(mcp);
+            }
+        }
         specs
+    }
+
+    /// tool_search: find MCP tools by keywords (or `select:a,b`), return their definitions and offer them from the
+    /// next model call on.
+    fn tool_search(&self, a: &Value) -> String {
+        let mut all: Vec<_> = crate::mcp::tools().iter().map(|t| t.spec()).collect();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        all.dedup_by(|a, b| a.name == b.name);
+        let q = a["query"].as_str().unwrap_or("").trim().to_string();
+        let limit = a["max_results"].as_u64().unwrap_or(5).clamp(1, 10) as usize;
+        let idx = search_mcp(&q, &all.iter().map(|s| (s.name.as_str(), s.description.as_str())).collect::<Vec<_>>(), limit);
+        if idx.is_empty() {
+            return format!("没有匹配的 MCP 工具 / no matching MCP tool for {q:?}. Available: {}", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+        let mut loaded = self.loaded_mcp.lock().unwrap();
+        let mut out = vec![];
+        for i in idx {
+            let s = &all[i];
+            if !loaded.contains(&s.name) { loaded.push(s.name.clone()); }
+            out.push(format!("## {}\n{}\nparameters: {}", s.name, s.description, s.parameters));
+        }
+        format!("Loaded {} tool(s); call them directly from now on.\n\n{}", out.len(), out.join("\n\n"))
     }
 
     /// `/context`: estimated token use by part (system prompt pieces, tool definitions, conversation), plus the window.
@@ -315,6 +381,15 @@ impl Agent {
         Some(s)
     }
 
+    /// Project rules limited to tables (`tables:` front matter) that match a table of this session's workspace.
+    fn table_rules(&self) -> Option<String> {
+        let root = self.shared.project_root.as_ref()?;
+        if !prompt::has_conditional_rules(root) || !self.shared.workspace.join("data.duckdb").exists() { return None; }
+        let r = self.shared.kernel.call("tables", json!({}), 30).ok()?;
+        let tables: Vec<String> = r.result["tables"].as_array().into_iter().flatten().filter_map(|t| t["table"].as_str().map(String::from)).collect();
+        prompt::conditional_rules(root, &tables)
+    }
+
     /// Verified question → SQL pairs on this session's datasets (own, or the same report seen before), most similar first.
     fn examples_block(&self, question: &str) -> Option<String> {
         if !self.shared.settings.memory_enabled { return None; }
@@ -346,28 +421,55 @@ impl Agent {
         else { self.shared.index.verify_qsql(&ids, true); }
     }
 
-    fn turn_context(&self, question: &str) -> Option<String> {
+    /// This turn's context blocks (key, text) in a fixed order.
+    fn turn_blocks(&self, question: &str) -> Vec<(String, String)> {
         let total = 1500.max(self.model.caps().context_window / 10);
-        let mut blocks: Vec<String> = vec![];
+        let mut blocks: Vec<(String, String)> = vec![];
         let mut used = 0;
-        let mut add = |s: Option<String>, cap: usize| {
+        let mut add = |k: &str, s: Option<String>, cap: usize| {
             let Some(s) = s.filter(|s| !s.is_empty()) else { return };
             let t = estimate_tokens(&s);
             if used + t.min(cap) > total { return; }
-            blocks.push(if t > cap { truncate_middle(&s, cap * 2) } else { s });
+            blocks.push((k.to_string(), if t > cap { truncate_middle(&s, cap * 2) } else { s }));
             used += t.min(cap);
         };
-        add(Some(format!("当前日期 / Today: {}", text::today_line())), 50);
+        add("today", Some(format!("当前日期 / Today: {}", text::today_line())), 50);
         let mut ks = self.kernel_status();
         if let Some(pb) = self.project_block() { ks = Some(pb + &ks.map(|k| format!("\n\n{k}")).unwrap_or_default()); }
-        add(ks, 600);
-        add(self.examples_block(question), 800);
-        add(self.preferences_block(), 400);
-        if !self.notes.is_effectively_empty() {
-            add(self.notes.text().map(|n| format!("## 会话笔记 / Session notes\n{n}")), 3000.min(total / 3));
+        add("workspace", ks, 600);
+        if self.shared.project_root.is_some() && self.shared.settings.memory_enabled {
+            let t = self.recent_chats.lock().unwrap().get_or_insert_with(|| crate::worklog::timeline(&self.shared.index,
+                &crate::index::Scope::of(self.shared.project_root.as_deref()), &self.shared.id)).clone();
+            add("recent chats", t, 600);
         }
-        if blocks.len() <= 1 { return None; }
-        Some(format!("<context>\n{}\n</context>", blocks.join("\n\n")))
+        add("table rules", self.table_rules(), 1500);
+        add("examples", self.examples_block(question), 800);
+        add("user preferences", self.preferences_block(), 400);
+        if !self.notes.is_effectively_empty() {
+            add("session notes", self.notes.text().map(|n| format!("## 会话笔记 / Session notes\n{n}")), 3000.min(total / 3));
+        }
+        blocks
+    }
+
+    /// Context for this turn, append-only: the first time (and after compaction, rewind, restart or too many updates)
+    /// the full block set replaces earlier context messages; otherwise only what changed is appended, so every
+    /// earlier message stays byte-identical and the server's prefix cache survives (vLLM, llama.cpp, Ollama, hybrid models…).
+    fn inject_context(&mut self, user_text: &str, turn: &str, emit: &Emit) {
+        let cur = self.turn_blocks(user_text);
+        let update = if self.ctx_blocks.is_empty() { None } else { context_update(&self.ctx_blocks, &cur) };
+        let msg = match update {
+            Some(u) if self.ctx_appended + estimate_tokens(&u) <= CONTEXT_UPDATES_MAX => { self.ctx_appended += estimate_tokens(&u); u }
+            None if !self.ctx_blocks.is_empty() => { self.ctx_blocks = cur; return; }
+            _ => {
+                let Some(full) = context_full(&cur) else { return };
+                self.context.retain(|m| !(m.is_meta && m.role == Role::User && m.content.starts_with("<context>")));
+                self.ctx_appended = 0;
+                full
+            }
+        };
+        self.ctx_blocks = cur;
+        self.append(ChatMessage::meta(msg.clone(), turn));
+        emit(events::context_injected(&msg));
     }
 
     /// First message → fallback title now, fast-model title in the background.
@@ -427,14 +529,7 @@ impl Agent {
         if self.shared.cancelled() { emit(events::turn_finished(&turn, "cancelled")); return "cancelled".into(); }
         self.settle_pending_qsql(user_text);
         if !self.context.iter().any(|m| m.role == Role::User && !m.is_meta) { self.auto_title(user_text, emit); }
-        if let Some(ctx) = self.turn_context(user_text) {
-            if Some(&ctx) != self.last_injected.as_ref() {
-                if let Some(i) = self.context.iter().rposition(|m| m.is_meta && m.role == Role::User && m.content.starts_with("<context>")) { self.context.remove(i); }
-                self.last_injected = Some(ctx.clone());
-                self.append(ChatMessage::meta(ctx.clone(), &turn));
-                emit(events::context_injected(&ctx));
-            }
-        }
+        self.inject_context(user_text, &turn, emit);
         if let Some(name) = skill {
             if let Some(sk) = prompt::skills_for(&self.shared.paths, &self.shared.settings).into_iter().find(|s| s.name == name) {
                 let msg = format!("<skill name=\"{}\" source=\"{}\">\nBase directory: {}\n\n{}\n</skill>\n用户通过 /{} 显式调用了这个 skill：本轮请严格按上面的说明执行（无需再调用 skill 工具加载）。若其中步骤依赖本环境没有的工具或命令，说明原因并用可用工具替代。",
@@ -445,6 +540,7 @@ impl Agent {
         }
         if let Some(n) = sync_note { self.append(ChatMessage::meta(n, &turn)); }
         self.start_recall(user_text);
+        *self.shared.user_text.lock().unwrap() = user_text.to_string();
         let mut um = ChatMessage::user(user_text);
         um.turn_id = Some(turn.clone());
         self.append(um);
@@ -454,6 +550,7 @@ impl Agent {
         let mut sigs: HashMap<String, usize> = HashMap::new();
         let mut had_tools = false;
         let mut cuts = 0;
+        let mut continued = 0;   // automatic continuations after an answer cut by the output limit
         let reason = loop {
             if self.shared.cancelled() { break "cancelled"; }
             rounds += 1;
@@ -464,7 +561,8 @@ impl Agent {
             let overhead = estimate_tokens(&system) + specs.iter().map(spec_tokens).sum::<usize>();
             if self.shared.compact_requested.swap(false, std::sync::atomic::Ordering::SeqCst) { self.compact(emit, true); } else { self.maybe_compact(emit, overhead); }
             self.consume_recall(&turn, emit);
-            compact::prune_images(&mut self.context, 3);
+            // old screenshots go in batches (more than 6 → keep 3): every pruning rewrites history and costs the prefix cache
+            if self.context.iter().filter(|m| m.images.as_ref().map(|i| !i.is_empty()).unwrap_or(false)).count() > 6 { compact::prune_images(&mut self.context, 3); }
             let mut msgs = vec![ChatMessage::system(system)];
             msgs.extend(self.context.iter().cloned());
             let e2 = emit.clone();
@@ -482,7 +580,7 @@ impl Agent {
             llm_calls += 1;
             let streamed = self.client.stream(&self.model, &msgs, &specs, &self.shared.broker.cancel, &mut on);
             slow += self.log_llm(&streamed, llm_t0, first.get());
-            let result = match streamed {
+            let mut result = match streamed {
                 Ok(r) => r,
                 Err(LlmError::Cancelled) => break "cancelled",
                 Err(LlmError::ContextTooLong(b)) => {
@@ -516,7 +614,22 @@ impl Agent {
                     emit(events::error(&e.to_string())); break "error";
                 }
             };
+            if result.tool_calls.is_empty() && result.content.contains("```") && self.text_tool_fallback() {
+                let known: Vec<&str> = specs.iter().map(|s| s.name.as_str()).collect();
+                if let Some((rest, call)) = crate::llm::fenced_tool_call(&result.content, &known) {
+                    crate::log::info("text_tool_call", &self.shared.id, &[("name", call.name.clone())]);
+                    result.content = rest;
+                    result.tool_calls.push(call);
+                }
+            }
             if let Some(u) = &result.usage {
+                if let Some(cached) = u.cached_tokens {
+                    let cur = CacheState { cached, system: hash_of(&msgs[0].content), tools: hash_of(&specs.iter().map(|t| format!("{}\u{1}{}\u{1}{}", t.name, t.description, t.parameters)).collect::<Vec<_>>().join("\u{2}")), model: self.model.model.clone() };
+                    if let Some(why) = cache_drop(self.cache_base.as_ref(), &cur) {
+                        crate::log::log("WARN", "cache_drop", &self.shared.id, &[("why", why), ("cached", cached.to_string()), ("prompt", u.prompt_tokens.to_string())]);
+                    }
+                    self.cache_base = Some(cur);
+                }
                 self.last_context_tokens = u.prompt_tokens + u.completion_tokens;
                 self.shared.record(json!({"type": "usage", "tokens": self.last_context_tokens}));
                 emit(events::usage(u, self.last_context_tokens, self.model.caps().context_window));
@@ -528,7 +641,16 @@ impl Agent {
             self.append(a.clone());
             emit(events::assistant_message(&a));
             if result.tool_calls.is_empty() {
-                if result.finish.as_deref() == Some("length") { emit(events::notice("回复因长度限制被截断 / output truncated (max tokens)")); }
+                if result.finish.as_deref() == Some("length") {
+                    // cut by the output limit after some text: ask the model to go on where it stopped (≤ 3 times)
+                    if should_continue(&result.content, continued) && !self.shared.cancelled() {
+                        continued += 1;
+                        emit(events::notice(&format!("回复达到长度上限，自动接着写（第 {continued} 次）/ output limit reached, continuing")));
+                        self.append(ChatMessage::meta(CONTINUE_PROMPT, &turn));
+                        continue;
+                    }
+                    emit(events::notice("回复因长度限制被截断 / output truncated (max tokens)"));
+                }
                 // the user typed something while the model was answering → continue the same turn with it
                 if !self.shared.cancelled() && self.deliver_interjections(&turn, emit) { continue; }
                 break "done";
@@ -550,7 +672,8 @@ impl Agent {
             self.deliver_interjections(&turn, emit);
         };
         // compaction asked for during the last round: do it now rather than at the start of the next turn
-        if self.shared.compact_requested.swap(false, std::sync::atomic::Ordering::SeqCst) { self.compact(emit, true); }
+        // (not after Stop: the UI must become idle at once; the request stays queued for the next turn)
+        if !self.shared.cancelled() && self.shared.compact_requested.swap(false, std::sync::atomic::Ordering::SeqCst) { self.compact(emit, true); }
         emit(events::turn_finished(&turn, reason));
         let ms = turn_t0.elapsed().as_millis();
         if ms > crate::log::SLOW_TURN_MS { slow += 1; }
@@ -629,14 +752,22 @@ impl Agent {
     }
 
     pub fn execute_one(&self, call: &ToolCall, turn: &str, emit: &Emit) -> ChatMessage {
-        let max = self.shared.settings.tool_output_max_chars;
+        // computer: one window's accessibility tree must stay readable in one piece
+        let max = if call.name == "computer" { self.shared.settings.tool_output_max_chars.max(16000) } else { self.shared.settings.tool_output_max_chars };
         let reply = |text: &str, err: bool, display: Option<Value>, ms: i64| -> ChatMessage {
             self.log_tool(&call.name, err, ms, text);
-            let m = ChatMessage::tool(truncate_middle(text, max), &call.id, &call.name, turn);
+            let m = ChatMessage::tool(spill_long(text, max, &self.shared.workspace.join("tool-results"), &call.id), &call.id, &call.name, turn);
             if let Some(d) = &display { self.shared.record(json!({"type": "display", "callId": call.id, "payload": d})); }
             emit(events::tool_finished(&call.id, &m, display.as_ref(), err, ms));
             m
         };
+        if call.name == TOOL_SEARCH {
+            let a = call.parsed().unwrap_or(json!({}));
+            emit(events::tool_started(&call.id, &call.name, &format!("查找 MCP 工具：{}", a["query"].as_str().unwrap_or(""))));
+            let t0 = std::time::Instant::now();
+            let text = self.tool_search(&a);
+            return reply(&text, false, None, t0.elapsed().as_millis() as i64);
+        }
         let mcp_tool = crate::mcp::tool(&call.name);
         let Some(tool) = self.registry.get(&call.name).or(mcp_tool.as_deref()) else {
             emit(events::tool_started(&call.id, &call.name, &call.name));
@@ -667,8 +798,15 @@ impl Agent {
         let ms = t0.elapsed().as_millis() as i64;
         match r {
             Ok(r) => {
+                if let Some((k, t, d)) = crate::worklog::entry(&call.name, &args, &r) {
+                    let root = self.shared.project_root.as_ref().map(|p| p.to_string_lossy().to_string());
+                    self.shared.index.worklog_add(&self.shared.id, root.as_deref(), k, &crate::memory::redact(&t), &crate::memory::redact(&d));
+                }
                 let vision = self.model.caps().supports_vision;
-                let text = if r.images.is_some() && !vision { format!("{}\n（当前模型不支持图片输入，截图未附上；请改用 snapshot。）", r.content) } else { r.content.clone() };
+                let text = if r.images.is_some() && !vision {
+                    let hint = if call.name == "office" { "页面图片未附上，请根据每页文字和页数检查" } else { "截图未附上；请改用 snapshot" };
+                    format!("{}\n（当前模型不支持图片输入，{hint}。）", r.content)
+                } else { r.content.clone() };
                 let mut m = reply(&text, r.is_error, r.display, ms);
                 if vision { m.images = r.images; }
                 m
@@ -749,8 +887,9 @@ impl Agent {
     /// Auto-compaction point in tokens: window × threshold, capped by `compactTokenLimit` when set (smaller wins).
     pub fn compact_limit(&self) -> usize {
         let st = &self.shared.settings;
-        let by_ratio = (self.model.caps().context_window as f64 * st.compact_threshold) as usize;
-        if st.compact_token_limit > 0 { by_ratio.min(st.compact_token_limit) } else { by_ratio }
+        let caps = self.model.caps();
+        let auto = auto_compact_point(caps.context_window, caps.max_output_tokens, st.compact_threshold);
+        if st.compact_token_limit > 0 { auto.min(st.compact_token_limit) } else { auto }
     }
 
     /// The server said the context is too long and named its limit: shrink this session's window and remember it
@@ -833,7 +972,8 @@ impl Agent {
                 let kept: Vec<String> = retained.iter().chain(tail.iter()).map(|m| m.id.clone()).collect();
                 self.context = std::iter::once(compact::summary_message(&summary)).chain(retained).chain(tail).collect();
                 self.shared.record(json!({"type": "compacted", "summary": summary, "keptMessageIds": kept}));
-                self.last_injected = None; self.last_context_tokens = 0; self.compact_failures = 0;
+                self.ctx_blocks.clear(); self.last_context_tokens = 0; self.compact_failures = 0; self.cache_base = None;
+                *self.memory_frozen.lock().unwrap() = None;
                 self.recalled_files.clear(); self.recalled_bytes = 0;
                 self.memory_cursor = self.memory_cursor.min(self.context.len());
                 if used_notes { emit(events::notice("已用会话笔记完成压缩（未额外调用总结模型）/ compacted from session notes")); }
@@ -883,7 +1023,7 @@ impl Agent {
         let Some(i) = self.context.iter().position(|m| m.turn_id.as_deref() == Some(turn_id)) else { return Err("turn not found in the live context".into()) };
         self.context.truncate(i);
         self.shared.record(json!({"type": "rewind", "payload": {"turnId": turn_id}}));
-        self.last_injected = None; self.last_context_tokens = 0;
+        self.ctx_blocks.clear(); self.last_context_tokens = 0;
         self.memory_cursor = self.memory_cursor.min(self.context.len());
         self.recalled_files.clear(); self.recalled_bytes = 0;
         Ok(restored)
@@ -895,6 +1035,23 @@ impl Agent {
         let r = self.client.complete(&self.model, &msgs).map_err(|e| e.to_string())?;
         let t = r.content.trim().to_string();
         Ok(if t.is_empty() { "（模型没有返回内容 / empty answer）".into() } else { t })
+    }
+
+    /// Text tool-call fallback for this model: capabilities `textToolFallback` on / off, or auto = local models only
+    /// (same rule as local-only mode: local mark, name, or a localhost / private address).
+    fn text_tool_fallback(&self) -> bool {
+        match self.model.caps().text_tool_fallback.as_str() {
+            "on" => true,
+            "off" => false,
+            _ => self.local_model(),
+        }
+    }
+
+    /// The session's main model is local (same rule as local-only mode: local mark, name, localhost / private address).
+    fn local_model(&self) -> bool { self.is_local(&self.model, &self.client.provider.base_url) }
+    pub(crate) fn is_local(&self, m: &ModelRef, base_url: &str) -> bool {
+        let raw = crate::server::ui_rpc::read_raw(&self.shared.paths.app_support.join("config.json"));
+        crate::server::ui_rpc::is_local_model(&m.provider_id, &m.model, base_url, &raw["settings"]["localMarks"])
     }
 
     pub fn set_model(&mut self, m: ModelRef, client: Client) {
@@ -1028,6 +1185,18 @@ impl Agent {
         !r.is_error
     }
 
+    /// This chat's summary for later chats (turns + work log + notes; no model call), rewritten after each turn.
+    fn update_summary(&self) {
+        let ix = &self.shared.index;
+        let mut log = ix.worklog_recent(&crate::index::Scope::All, Some(&self.shared.id), "", 15);
+        log.reverse();
+        let notes = if self.notes.is_effectively_empty() { None } else { self.notes.text() };
+        if let Some((one, body)) = crate::worklog::summary(&self.context, &log, notes.as_deref()) {
+            let root = self.shared.project_root.as_ref().map(|p| p.to_string_lossy().to_string());
+            ix.summary_set(&self.shared.id, root.as_deref(), &ix.title(&self.shared.id).unwrap_or_default(), &one, &body);
+        }
+    }
+
     fn memory_layers(&self) -> recall::Layers {
         recall::Layers { project: self.shared.project_root.as_deref().map(crate::memory::project_dir),
                          user: crate::memory::user_dir(&self.shared.paths.app_support) }
@@ -1045,7 +1214,8 @@ impl Agent {
         let (fm, fc) = self.fast_pair();
         let paths = self.shared.paths.clone();
         let q = question.to_string();
-        std::thread::spawn(move || { let _ = tx.send(recall::select(&paths, &q, &layers, &exclude, left, Some((&fc, &fm)))); });
+        let ix = self.shared.index.clone();
+        std::thread::spawn(move || { let _ = tx.send(recall::select(&paths, &q, &layers, &exclude, left, Some((&fc, &fm)), Some(&ix))); });
     }
 
     fn consume_recall(&mut self, turn: &str, emit: &Emit) {
@@ -1062,8 +1232,10 @@ impl Agent {
     }
 
     /// Background work after a turn (never blocks the next turn): citation counts, session notes, memory extraction,
-    /// daily consolidation. One job at a time; a newer request replaces the pending one.
+    /// daily consolidation. One job at a time; a newer request is merged into the pending one (its messages and flags
+    /// are kept, so no turn misses extraction); an extraction that fails is retried once with the next turn.
     fn after_turn(&mut self, had_tools: bool, emit: &Emit) {
+        self.update_summary();
         let new_msgs: Vec<ChatMessage> = self.context[self.memory_cursor.min(self.context.len())..].to_vec();
         self.memory_cursor = self.context.len();
         if self.shared.settings.memory_enabled {
@@ -1079,12 +1251,14 @@ impl Agent {
         if !update_notes && !extract && !memory_on { return; }
         let (fm, fc) = self.fast_pair();
         let (notes, paths, snapshot) = (self.notes.clone(), self.shared.paths.clone(), self.context.clone());
-        let job = AfterTurnJob { update_notes, extract, memory_on, est, snapshot, new_msgs,
+        let job = AfterTurnJob { update_notes, extract, memory_on, est, snapshot, new_msgs, retried: false,
                                  project: self.shared.project_root.clone(), sid: self.shared.id.clone(),
                                  kernel: Some(self.shared.kernel.clone()), emit: emit.clone() };
         let slot = self.after_turn_slot.clone();
+        let ix = self.shared.index.clone();
         let mut g = slot.lock().unwrap();
-        g.1 = Some(job);
+        let carry = std::mem::take(&mut g.2);
+        g.1 = Some(merge_jobs(g.1.take(), job, carry));
         if g.0 { return; }
         g.0 = true;
         drop(g);
@@ -1093,7 +1267,22 @@ impl Agent {
             let Some(j) = next else { break };
             if j.update_notes { notes.update(&paths, &j.snapshot, &fc, &fm, j.est); }
             let pdir = j.project.as_ref().map(|r| crate::memory::project_dir(r));
-            if j.extract { crate::extract::extract(&paths, &j.new_msgs, &fc, &fm, pdir.as_deref(), Some(&j.emit)); }
+            if j.extract {
+                let ok = crate::extract::extract(&paths, &j.new_msgs, &fc, &fm, pdir.as_deref(), Some(&j.emit), Some(&ix));
+                if !ok && !j.retried {
+                    // failed (gateway down …): try these messages once more together with the next turn
+                    let mut g = slot.lock().unwrap();
+                    match g.1.as_mut() {
+                        Some(p) => { let mut m = j.new_msgs.clone(); m.append(&mut p.new_msgs); p.new_msgs = m; p.extract = true; p.retried = true; }
+                        None => g.2 = j.new_msgs.clone(),
+                    }
+                } else if !ok {
+                    // failed twice: keep them on disk, retried after a later successful extraction (never dropped silently)
+                    crate::extract::save_pending(&paths, pdir.as_deref(), &j.new_msgs);
+                } else {
+                    crate::extract::retry_pending(&paths, &fc, &fm, Some(&ix));
+                }
+            }
             if let (true, Some(r), Some(d)) = (j.memory_on, &j.project, &pdir) {
                 if d.exists() {
                     let ctx = crate::dream::Ctx { paths: paths.clone(), dir: d.clone(), sessions_dir: r.join(".datapilot/sessions"), current: j.sid.clone(),
@@ -1153,6 +1342,209 @@ impl Agent {
     }
 
     pub fn shutdown(&self) { self.shared.broker.cancel_all(); }
+}
+
+/// Tool output longer than `max` characters: the full text goes to `<dir>/<call id>.txt` and the model gets the head
+/// and tail plus that path (read_file reads the rest). If the file cannot be written, the middle is cut as before.
+pub fn spill_long(text: &str, max: usize, dir: &Path, call_id: &str) -> String {
+    if text.chars().count() <= max || max <= 200 { return text.to_string(); }
+    let safe: String = call_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-').take(64).collect();
+    let file = dir.join(format!("{}.txt", if safe.is_empty() { text::short_id(12) } else { safe }));
+    let saved = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&file, text)).is_ok();
+    if !saved { return truncate_middle(text, max); }
+    let preview = truncate_middle(text, max.saturating_sub(160).max(201));
+    format!("{preview}\n[完整结果共 {} 字符，已保存到 {}；需要中间部分时用 read_file（offset/limit）读取 / full output saved there]",
+            text.chars().count(), file.display())
+}
+
+/// Auto-compaction point: the smaller of window × threshold and window − output reserve − buffer, so the next answer
+/// still fits (reserve = max output tokens, ≤ 20k; buffer = 13k or a tenth of the window). Never below half the window.
+pub fn auto_compact_point(window: usize, max_out: usize, threshold: f64) -> usize {
+    let by_ratio = (window as f64 * threshold) as usize;
+    let room = window.saturating_sub(max_out.min(20_000)).saturating_sub(13_000.min(window / 10));
+    by_ratio.min(room.max(window / 2))
+}
+
+/// MCP tools loaded on demand (like Claude Code's MCP tool search / Codex `tool_search`): when their definitions
+/// would cost more than min(3000 tokens, a tenth of the window), only this tool is offered.
+pub const TOOL_SEARCH: &str = "tool_search";
+pub fn defer_mcp(mcp_tokens: usize, window: usize) -> bool { mcp_tokens > (window / 10).min(3000) }
+
+pub fn tool_search_spec(mcp: &[crate::types::ToolSpec]) -> crate::types::ToolSpec {
+    let names: Vec<&str> = mcp.iter().take(300).map(|s| s.name.as_str()).collect();
+    crate::types::ToolSpec {
+        name: TOOL_SEARCH.into(),
+        description: format!("Load MCP tools on demand. These MCP tools exist but their definitions are not loaded yet: {}. \
+            Call tool_search with keywords (e.g. \"browser click\") or \"select:name1,name2\" to load the ones you need; \
+            loaded tools can be called directly afterwards.", names.join(", ")),
+        parameters: json!({"type": "object", "properties": {
+            "query": {"type": "string", "description": "keywords, or select:name1,name2"},
+            "max_results": {"type": "integer", "description": "default 5, max 10"}}, "required": ["query"]}),
+    }
+}
+
+/// Indices of the best matches among (name, description): `select:a,b` picks by name; otherwise keyword score
+/// (name part 3, description 1 per term), best first.
+pub fn search_mcp(query: &str, tools: &[(&str, &str)], limit: usize) -> Vec<usize> {
+    if let Some(sel) = query.strip_prefix("select:") {
+        let want: Vec<&str> = sel.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+        return tools.iter().enumerate().filter(|(_, t)| want.iter().any(|w| *w == t.0 || t.0.ends_with(&format!("__{w}")))).map(|(i, _)| i).collect();
+    }
+    let terms: Vec<String> = query.to_lowercase().split(|c: char| !c.is_alphanumeric() && c != '_').filter(|t| !t.is_empty()).map(String::from).collect();
+    let mut scored: Vec<(usize, usize)> = tools.iter().enumerate().map(|(i, (n, d))| {
+        let (n, d) = (n.to_lowercase(), d.to_lowercase());
+        (terms.iter().map(|t| if n.contains(t.as_str()) { 3 } else if d.contains(t.as_str()) { 1 } else { 0 }).sum(), i)
+    }).filter(|x| x.0 > 0).collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().take(limit).map(|x| x.1).collect()
+}
+
+/// Automatic continuation after an answer cut by the output limit.
+pub const MAX_CONTINUATIONS: usize = 3;
+pub const CONTINUE_PROMPT: &str = "[系统提示] 你上一条回复因输出长度上限被截断。请从断开的地方直接接着写，不要重复已经写过的内容，也不要道歉或解释。";
+/// Continue only when some answer text came out (an empty answer means the budget went to reasoning: handled elsewhere).
+pub fn should_continue(content: &str, done: usize) -> bool { !content.trim().is_empty() && done < MAX_CONTINUATIONS }
+
+/// What a model call sent that decides prefix-cache reuse, and how many prompt tokens came from the cache.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CacheState { pub cached: usize, pub system: u64, pub tools: u64, pub model: String }
+
+fn hash_of(s: &str) -> u64 { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); s.hash(&mut h); h.finish() }
+
+/// Cached prompt tokens fell clearly (below 95 % of the previous call and by ≥ 2000): what changed since then.
+/// None without a baseline (first call, after compaction) or when the drop is small.
+pub fn cache_drop(prev: Option<&CacheState>, cur: &CacheState) -> Option<String> {
+    let p = prev?;
+    if !(cur.cached * 100 < p.cached * 95 && p.cached - cur.cached >= 2000) { return None; }
+    let mut why = vec![];
+    if p.model != cur.model { why.push(format!("model {} → {}", p.model, cur.model)); }
+    if p.system != cur.system { why.push("system prompt changed".into()); }
+    if p.tools != cur.tools { why.push("tool list changed".into()); }
+    if why.is_empty() { why.push("same prefix (server evicted the cache, or a different replica answered)".into()); }
+    Some(format!("{} → {} cached tokens: {}", p.cached, cur.cached, why.join("; ")))
+}
+
+/// Update messages appended since the last full context injection, in tokens; beyond it the full context is
+/// injected again (one cache miss) so stale blocks don't pile up.
+pub const CONTEXT_UPDATES_MAX: usize = 4000;
+/// Blocks that belong to one question: when absent they simply don't apply (no "no longer applies" line).
+const PER_QUESTION_BLOCKS: &[&str] = &["examples"];
+
+/// Full context message; None when there is nothing besides the date.
+pub fn context_full(cur: &[(String, String)]) -> Option<String> {
+    if cur.len() <= 1 { return None; }
+    Some(format!("<context>\n{}\n</context>", cur.iter().map(|b| b.1.as_str()).collect::<Vec<_>>().join("\n\n")))
+}
+
+/// Appended context update: new or changed blocks, plus the keys of blocks that no longer apply. None: no change.
+pub fn context_update(prev: &[(String, String)], cur: &[(String, String)]) -> Option<String> {
+    let changed: Vec<&str> = cur.iter().filter(|b| !prev.contains(b)).map(|b| b.1.as_str()).collect();
+    let gone: Vec<&str> = prev.iter().filter(|(k, _)| !PER_QUESTION_BLOCKS.contains(&k.as_str()) && !cur.iter().any(|(c, _)| c == k))
+        .map(|b| b.0.as_str()).collect();
+    if changed.is_empty() && gone.is_empty() { return None; }
+    let mut parts = vec!["上下文更新 / Context update（只列出变化的部分，其余以前面的 <context> 为准 / only what changed; earlier context still applies）".to_string()];
+    parts.extend(changed.iter().map(|s| s.to_string()));
+    if !gone.is_empty() { parts.push(format!("不再适用 / no longer applies: {}", gone.join(", "))); }
+    Some(format!("<context>\n{}\n</context>", parts.join("\n\n")))
+}
+
+/// After-turn job queued while the worker is busy (or with messages of a failed extraction): nothing is dropped —
+/// older messages go first, flags are OR-ed, the newest snapshot / estimate win.
+fn merge_jobs(pending: Option<AfterTurnJob>, mut job: AfterTurnJob, carry: Vec<ChatMessage>) -> AfterTurnJob {
+    let mut older = carry;
+    let retried = !older.is_empty();
+    if let Some(p) = pending {
+        if p.extract { older.extend(p.new_msgs); }
+        job.update_notes |= p.update_notes;
+        job.extract |= p.extract;
+        job.retried |= p.retried;
+    }
+    if retried { job.retried = true; job.extract = job.memory_on; }
+    if !older.is_empty() { older.append(&mut job.new_msgs); job.new_msgs = older; }
+    job
+}
+
+#[cfg(test)]
+mod after_turn_tests {
+    use super::*;
+    #[test]
+    fn context_is_append_only() {
+        let b = |v: &[(&str, &str)]| v.iter().map(|(k, t)| (k.to_string(), t.to_string())).collect::<Vec<_>>();
+        assert_eq!(context_full(&b(&[("today", "d1")])), None);
+        let t1 = b(&[("today", "d1"), ("workspace", "tables: a"), ("examples", "ex1")]);
+        assert_eq!(context_full(&t1).unwrap(), "<context>\nd1\n\ntables: a\n\nex1\n</context>");
+        assert_eq!(context_update(&t1, &t1), None);
+        // only the changed block; a per-question block that drops out is not reported
+        let t2 = b(&[("today", "d1"), ("workspace", "tables: a, b")]);
+        let u = context_update(&t1, &t2).unwrap();
+        assert!(u.starts_with("<context>\n上下文更新") && u.contains("tables: a, b") && !u.contains("d1") && !u.contains("no longer applies"));
+        let t3 = b(&[("today", "d2")]);
+        let u = context_update(&t2, &t3).unwrap();
+        assert!(u.contains("d2") && u.ends_with("no longer applies: workspace\n</context>"));
+    }
+    fn job(text: &str, extract: bool, notes: bool) -> AfterTurnJob {
+        AfterTurnJob { update_notes: notes, extract, memory_on: true, est: 1, snapshot: vec![], new_msgs: vec![ChatMessage::user(text)],
+                       retried: false, project: None, sid: "s".into(), kernel: None, emit: Arc::new(|_| {}) }
+    }
+    #[test]
+    fn long_tool_output_spills_to_file() {
+        let d = std::env::temp_dir().join(format!("dp-spill-{}", std::process::id()));
+        assert_eq!(spill_long("short", 1000, &d, "c1"), "short");
+        let long: String = (0..5000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        let out = spill_long(&long, 1000, &d, "call/../x1");
+        let f = d.join("callx1.txt");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), long);
+        assert!(out.contains("read_file") && out.contains("callx1.txt") && out.chars().count() < 1300);
+        std::fs::remove_dir_all(&d).ok();
+    }
+    #[test]
+    fn compact_point_leaves_room_for_the_answer() {
+        assert_eq!(auto_compact_point(262_144, 8192, 0.8), 209_715);            // big window: ratio wins (unchanged)
+        assert_eq!(auto_compact_point(32_768, 8192, 0.8), 21_300);              // 32k − 8k − 3.2k < 26.2k
+        assert_eq!(auto_compact_point(65_536, 32_768, 0.8), 38_983);            // reserve capped at 20k
+        assert_eq!(auto_compact_point(16_384, 16_384, 0.8), 8_192);             // floor: half the window
+    }
+    #[test]
+    fn mcp_tool_search() {
+        assert!(!defer_mcp(2500, 262_144) && defer_mcp(5800, 262_144) && defer_mcp(2000, 16_384));
+        let t = [("mcp__playwright__browser_click", "[MCP playwright] Perform click on a web page"),
+                 ("mcp__playwright__browser_navigate", "[MCP playwright] Navigate to a URL"),
+                 ("mcp__fs__read_file", "[MCP fs] Read a file")];
+        assert_eq!(search_mcp("browser click", &t, 5), [0, 1]);
+        assert_eq!(search_mcp("select:mcp__fs__read_file,browser_navigate", &t, 5), [1, 2]);
+        assert!(search_mcp("weather", &t, 5).is_empty());
+        let spec = tool_search_spec(&[crate::types::ToolSpec { name: t[0].0.into(), description: String::new(), parameters: json!({}) }]);
+        assert!(spec.description.contains("mcp__playwright__browser_click"));
+    }
+    #[test]
+    fn continuation_rules() {
+        assert!(should_continue("报告第一部分……", 0) && should_continue("x", 2));
+        assert!(!should_continue("x", 3) && !should_continue("  ", 0));
+    }
+    #[test]
+    fn cache_drop_names_the_change() {
+        let s = |cached, system, tools, model: &str| CacheState { cached, system, tools, model: model.into() };
+        assert_eq!(cache_drop(None, &s(10, 1, 1, "m")), None);
+        assert_eq!(cache_drop(Some(&s(40_000, 1, 1, "m")), &s(38_000, 1, 1, "m")), None);   // exactly 95 %: no
+        assert_eq!(cache_drop(Some(&s(3_000, 1, 1, "m")), &s(1_500, 1, 1, "m")), None);     // < 2000 tokens
+        let w = cache_drop(Some(&s(30_000, 1, 1, "m")), &s(28_000, 2, 3, "m")).unwrap();
+        assert!(w.contains("system prompt changed") && w.contains("tool list changed") && !w.contains("model"));
+        assert!(cache_drop(Some(&s(30_000, 1, 1, "m")), &s(0, 1, 1, "m")).unwrap().contains("evicted"));
+    }
+    #[test]
+    fn queued_jobs_merge_without_losing_turns() {
+        let m = merge_jobs(Some(job("第一轮", true, true)), job("第二轮", false, false), vec![]);
+        let t: Vec<&str> = m.new_msgs.iter().map(|x| x.content.as_str()).collect();
+        assert_eq!(t, ["第一轮", "第二轮"]);
+        assert!(m.extract && m.update_notes && !m.retried);
+        // a pending job that skipped extraction (memory already written) does not bring its messages
+        let m = merge_jobs(Some(job("写过记忆", false, false)), job("新一轮", true, false), vec![]);
+        assert_eq!(m.new_msgs.len(), 1);
+        // messages of a failed extraction come first and are marked as the retry
+        let m = merge_jobs(None, job("新一轮", false, false), vec![ChatMessage::user("失败那轮")]);
+        assert_eq!(m.new_msgs[0].content, "失败那轮");
+        assert!(m.extract && m.retried);
+    }
 }
 
 /// Context for /btw: recent conversation (tool calls flattened), within ~1/3 of the window (port of Swift `btwMessages`).

@@ -33,27 +33,69 @@ impl Layers {
         }
     }
     pub fn any_exists(&self) -> bool { self.user.exists() || self.project.as_ref().is_some_and(|d| d.exists()) }
-    /// Newest topics across layers, keys prefixed per layer.
-    fn candidates(&self) -> Vec<(Topic, PathBuf)> {
+    /// Candidate topics across layers, keys prefixed per layer. Without the index: the newest 200 (a topic older than
+    /// the 200 newest could never be recalled). With it: topics matching the question among *all* topics (full-text,
+    /// any count) plus the newest and the most used, ranked by match × use × recency, at most INDEXED_CANDIDATES.
+    fn candidates(&self, question: &str, ix: Option<&crate::index::Index>) -> Vec<(Topic, PathBuf)> {
+        let mut dirs: Vec<(&Path, bool)> = vec![];
+        if let Some(d) = &self.project { dirs.push((d.as_path(), false)); }
+        dirs.push((self.user.as_path(), true));
         let mut v: Vec<(Topic, PathBuf)> = vec![];
-        if let Some(d) = &self.project {
-            v.extend(memory::topics(d, MAX_CANDIDATES).into_iter().map(|t| { let p = d.join(&t.file); (t, p) }));
+        for (d, user) in dirs {
+            let ts: Vec<Topic> = match ix {
+                Some(ix) => { ix.mem_sync(d); ranked(d, ix.mem_search(d, question, INDEXED_CANDIDATES), ix.mem_recent(d, 20), INDEXED_CANDIDATES) }
+                None => memory::topics(d, MAX_CANDIDATES),
+            };
+            v.extend(ts.into_iter().map(|mut t| {
+                let p = d.join(&t.file);
+                if user { t.file = format!("{USER_PREFIX}{}", t.file); }
+                (t, p)
+            }));
         }
-        v.extend(memory::topics(&self.user, MAX_CANDIDATES).into_iter().map(|mut t| {
-            let p = self.user.join(&t.file);
-            t.file = format!("{USER_PREFIX}{}", t.file);
-            (t, p)
-        }));
-        v.sort_by(|a, b| b.0.modified.partial_cmp(&a.0.modified).unwrap_or(std::cmp::Ordering::Equal));
-        v.truncate(MAX_CANDIDATES);
+        if ix.is_none() {
+            v.sort_by(|a, b| b.0.modified.partial_cmp(&a.0.modified).unwrap_or(std::cmp::Ordering::Equal));
+            v.truncate(MAX_CANDIDATES);
+        }
         v
     }
 }
 
+/// Candidates per layer when the memory table is used (matches first, then newest / most used).
+pub const INDEXED_CANDIDATES: usize = 40;
+
+/// Usage counters of a folder: file → (count, last use).
+fn usage(d: &Path) -> HashMap<String, (f64, f64)> {
+    let v: Value = std::fs::read_to_string(d.join(".usage.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    v.as_object().map(|o| o.iter().map(|(k, e)| {
+        let last = e["cited"].as_f64().unwrap_or(0.0).max(e["recalled"].as_f64().unwrap_or(0.0));
+        (k.clone(), (e["count"].as_f64().unwrap_or(0.0), last))
+    }).collect()).unwrap_or_default()
+}
+
+/// Search matches (best first) + newest, scored by match position × (1 + ln(1 + uses)) × recency of last use / edit
+/// (half-life about a month, floor 0.5 so an old but correct rule never vanishes). Codex ranks by usage then recency;
+/// claude-mem's optional ACT-R ranking mixes reinforcement with recency — same idea, simpler formula.
+pub fn ranked(d: &Path, matches: Vec<Topic>, recent: Vec<Topic>, limit: usize) -> Vec<Topic> {
+    let u = usage(d);
+    let now = crate::text::now();
+    let n = matches.len().max(1) as f64;
+    let mut seen = HashSet::new();
+    let mut scored: Vec<(f64, Topic)> = vec![];
+    for (i, t) in matches.into_iter().enumerate().map(|(i, t)| (Some(i), t)).chain(recent.into_iter().map(|t| (None, t))) {
+        if !seen.insert(t.file.clone()) { continue; }
+        let (count, last) = u.get(&t.file).copied().unwrap_or((0.0, 0.0));
+        let age = ((now - last.max(t.modified)) / 86400.0).max(0.0);
+        let rel = match i { Some(i) => 2.0 - i as f64 / n, None => 0.6 };
+        scored.push((rel * (1.0 + (1.0 + count).ln()) * (0.5 + 0.5 / (1.0 + age / 30.0)), t));
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    scored.into_iter().take(limit).map(|x| x.1).collect()
+}
+
 pub fn select(paths: &Paths, question: &str, layers: &Layers, exclude: &HashSet<String>, budget_left: usize,
-              fast: Option<(&Client, &ModelRef)>) -> Vec<Picked> {
+              fast: Option<(&Client, &ModelRef)>, ix: Option<&crate::index::Index>) -> Vec<Picked> {
     if budget_left == 0 || question.trim().is_empty() { return vec![]; }
-    let all: Vec<(Topic, PathBuf)> = layers.candidates().into_iter().filter(|(t, _)| !exclude.contains(&t.file)).collect();
+    let all: Vec<(Topic, PathBuf)> = layers.candidates(question, ix).into_iter().filter(|(t, _)| !exclude.contains(&t.file)).collect();
     if all.is_empty() { return vec![]; }
     let cands: Vec<Topic> = all.iter().map(|x| x.0.clone()).collect();
     let chosen = if cands.len() <= MAX_SELECTED { cands }
@@ -173,7 +215,7 @@ mod tests {
         memory::write(&u, "金额单位", "金额默认用万元展示", "user", "金额一律用万元", None).unwrap();
         let layers = Layers { project: Some(d.clone()), user: u.clone() };
         let paths = Paths::dev(std::env::temp_dir());
-        let p = select(&paths, "GMV 怎么算", &layers, &HashSet::new(), SESSION_BYTES, None);
+        let p = select(&paths, "GMV 怎么算", &layers, &HashSet::new(), SESSION_BYTES, None, None);
         assert_eq!(p.len(), 2);
         let b = block(&p);
         assert!(b.contains("[mem:gmv-口径.md]") && b.contains("[mem:user:金额单位.md]"), "{b}");
@@ -183,10 +225,10 @@ mod tests {
         let uu: Value = serde_json::from_str(&std::fs::read_to_string(u.join(".usage.json")).unwrap()).unwrap();
         assert_eq!((pu["gmv-口径.md"]["count"].as_i64(), uu["金额单位.md"]["count"].as_i64()), (Some(1), Some(1)));
         let ex: HashSet<String> = ["gmv-口径.md".to_string(), "user:金额单位.md".to_string()].into_iter().collect();
-        assert!(select(&paths, "GMV", &layers, &ex, SESSION_BYTES, None).is_empty());
+        assert!(select(&paths, "GMV", &layers, &ex, SESSION_BYTES, None, None).is_empty());
         // no project: user layer alone still recalls
         let only_user = Layers { project: None, user: u };
-        assert_eq!(select(&paths, "金额单位", &only_user, &HashSet::new(), SESSION_BYTES, None).len(), 1);
+        assert_eq!(select(&paths, "金额单位", &only_user, &HashSet::new(), SESSION_BYTES, None, None).len(), 1);
         assert!(only_user.route("x.md").is_none());
     }
 }

@@ -122,11 +122,14 @@ function ComputerUse() {
   const load = () => core.request("computer/permissions").then(setP).catch(() => {});
   useEffect(() => { load(); }, []);
   if (p && !p.supported) return null;   // Windows: hidden in the first version
-  const req = async (kind: string) => { await core.request("computer/request", { kind }).catch(() => {}); setTimeout(load, 1500); };
+  const [apps, setApps] = useState<any[]>([]);
+  const loadApps = () => core.request("computer/apps").then((r: any) => setApps(r.apps ?? [])).catch(() => {});
+  useEffect(() => { loadApps(); }, []);
+  const req = async (kind: string) => { await core.request("computer/request", { kind, lang: L("zh", "en") }).catch(() => {}); setTimeout(load, 1500); };
   return (
     <section>
       <h4>{L("Computer Use（控制电脑）", "Computer Use")}</h4>
-      <label className="small row"><input type="checkbox" checked={!!s.computerUseEnabled} onChange={(e) => patch({ settings: { computerUseEnabled: e.target.checked } })} /> {L("允许 Agent 控制鼠标键盘（每一步都需要确认）", "Let the agent control mouse & keyboard (each step asks)")}</label>
+      <label className="small row"><input type="checkbox" checked={!!s.computerUseEnabled} onChange={(e) => patch({ settings: { computerUseEnabled: e.target.checked } })} /> {L("允许 Agent 操作 Mac 上的应用（每个应用第一次使用时询问；会改变界面的操作按权限模式确认）", "Let the agent operate Mac apps (asks before first use of each app; state-changing actions follow the permission mode)")}</label>
       <label className="fld"><span>{L("每轮最多操作步数", "Max actions per turn")}</span>
         <input type="number" min={1} max={200} defaultValue={s.computerMaxStepsPerTurn ?? 40} onBlur={(e) => patch({ settings: { computerMaxStepsPerTurn: Number(e.target.value) || 40 } })} /></label>
       <div className="row small">
@@ -134,6 +137,16 @@ function ComputerUse() {
         <span>{p?.screen_recording ? <CircleCheck size={13} className="ok" /> : <CircleX size={13} className="errc" />} {L("屏幕录制", "Screen recording")}</span>{!p?.screen_recording && <button onClick={() => req("screen_recording")}>{L("授权", "Grant")}</button>}
         <IconBtn icon={RefreshCw} size={13} title={L("刷新", "Refresh")} onClick={load} />
       </div>
+      <div className="muted small">{L("系统权限授予的是「DataPilot Computer Use」组件（不是 DataPilot 本身）。点「授权」会打开系统设置并显示拖拽提示。",
+        "Permissions are granted to the “DataPilot Computer Use” helper (not DataPilot itself). “Grant” opens System Settings with a drag-in guide.")}</div>
+      <h4>{L("总是允许的应用", "Always-allowed apps")}</h4>
+      {!apps.length && <div className="muted small">{L("没有。其他应用每个对话第一次使用时都会询问。", "None. Other apps are asked about once per chat.")}</div>}
+      {apps.map((a) => (
+        <div key={a.id} className="row small">
+          <span className="grow">{a.name}{a.bundle && <span className="muted"> · {a.bundle}</span>}</span>
+          <IconBtn icon={X} size={13} title={L("撤销", "Revoke")} onClick={async () => { await core.request("computer/revoke", { id: a.id }).catch(useApp.getState().fail); loadApps(); }} />
+        </div>
+      ))}
     </section>
   );
 }

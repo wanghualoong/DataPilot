@@ -1,7 +1,7 @@
 import { IconBtn } from "../ui";
 import { FlaskConical, LoaderCircle, RefreshCw, Square, Table2, Users } from "lucide-react";
 import { ic } from "../ui";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { L } from "../../i18n";
 import { useApp } from "../../store";
 import { core } from "../../transport";
@@ -97,18 +97,58 @@ function SavedQueries() {
 const relBadge = (s: string) => s === "confirmed" ? [L("已确认", "confirmed"), "ok"] : s === "suspect" ? [L("疑似", "suspect"), "warn"]
   : s === "rejected" ? [L("已否决", "rejected"), "muted"] : [L("推断", "inferred"), "muted"];
 
+/** Short result line next to a section's buttons ("已刷新：3 张表"), gone after a few seconds. */
+function useFlash(): [string | undefined, (m: string) => void] {
+  const [msg, setMsg] = useState<string>();
+  const t = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(t.current), []);
+  return [msg, (m) => { clearTimeout(t.current); setMsg(m); t.current = setTimeout(() => setMsg(undefined), 3500); }];
+}
+
+/** Manual refresh with visible feedback: the icon spins at least `minMs` (a fast reload would not show), and `done`
+ *  runs once the load started by this click has finished. */
+function useManualLoad(busy: boolean, done: () => void, minMs = 700): [boolean, () => void] {
+  const [spin, setSpin] = useState(false);
+  const stage = useRef<"idle" | "asked" | "loading">("idle");
+  const doneRef = useRef(done); doneRef.current = done;
+  useEffect(() => {
+    if (busy && stage.current === "asked") stage.current = "loading";
+    else if (!busy && stage.current === "loading") { stage.current = "idle"; doneRef.current(); }
+  }, [busy]);
+  return [spin || busy, () => { stage.current = "asked"; setSpin(true); setTimeout(() => setSpin(false), minMs); }];
+}
+
 export function DataPanel() {
   const st = useApp();
   const session = st.sessions.find((s) => s.id === st.selected);
   const project = st.projects.find((p) => p.id === session?.project_id);
-  const [refreshRel, setRefreshRel] = useState(0);
+  const inferNext = useRef(false);   // the next relations load re-infers (button), later automatic loads don't
   const [data, err, reload, busy] = useLoad(async () => {
     const [t, d] = await Promise.all([kcall("tables", {}, 60), kcall("derived", {}, 30).catch(() => ({ tables: [] }))]);
     // derived table (lowercased) → SQL (+ follow-up steps), shown as the badge tooltip
     const derived = new Map<string, string>(((d.tables ?? []) as any[]).map((x) => [String(x.name).toLowerCase(), [x.sql ?? "", ...(x.steps ?? [])].join(";\n")]));
     return { tables: (t.tables ?? []) as any[], derived };
   });
-  const [rels, , reloadRels] = useLoad(async () => ((await kcall("relations", refreshRel ? { refresh: true } : {}, 300)).relations ?? []) as any[], [refreshRel]);
+  const [rels, relErr, reloadRels, relBusy] = useLoad(async () => {
+    const refresh = inferNext.current; inferNext.current = false;
+    return ((await kcall("relations", refresh ? { refresh: true } : {}, 300)).relations ?? []) as any[];
+  });
+  const [tMsg, flashT] = useFlash();
+  const [rMsg, flashR] = useFlash();
+  const tablesRef = useRef<any[]>([]); tablesRef.current = data?.tables ?? [];
+  const relsRef = useRef<any[]>([]); relsRef.current = rels ?? [];
+  const errRef = useRef<string | undefined>(undefined); errRef.current = err;
+  const relErrRef = useRef<string | undefined>(undefined); relErrRef.current = relErr;
+  const [tSpin, refreshTables] = useManualLoad(busy, () => flashT(errRef.current ? L("刷新失败", "Refresh failed")
+    : L(`已刷新：${tablesRef.current.length} 张表`, `Refreshed: ${tablesRef.current.length} tables`)));
+  const relBefore = useRef<Set<string>>(new Set());
+  const [rSpin, startInfer] = useManualLoad(relBusy, () => {
+    if (relErrRef.current) { flashR(L("推断失败：", "Inference failed: ") + relErrRef.current.slice(0, 80)); return; }
+    const now = relsRef.current;
+    const added = now.filter((r) => !relBefore.current.has(r.id)).length;
+    flashR(L(`已重新推断：${now.length} 条关系${added ? `，新增 ${added} 条` : "，没有新的"}`,
+             `Re-inferred: ${now.length} relations${added ? `, ${added} new` : ", none new"}`));
+  });
   const [open, setOpen] = useState<string>();
   const [preview, setPreview] = useState<{ columns: string[]; rows: unknown[][] }>();
   const [er, setER] = useState(false);
@@ -124,7 +164,8 @@ export function DataPanel() {
       <DBConnections onChange={reload} />
       <Section title={L(`表（${tables.length}）`, `Tables (${tables.length})`)} right={
         <>
-          <IconBtn icon={RefreshCw} size={13} title={L("刷新", "Refresh")} spin={busy} onClick={reload} />
+          {tMsg && <span className="iflash">{tMsg}</span>}
+          <IconBtn icon={RefreshCw} size={13} title={L("刷新", "Refresh")} spin={tSpin} disabled={busy} onClick={() => { refreshTables(); reload(); }} />
           {tables.length > 0 && <Menu label={L("数据字典…", "Dictionary…")} items={["xlsx", "docx", "pdf", "md", "html"].map((f) => [f === "docx" ? "Word (.docx)" : f.toUpperCase(), () => exportTo({ kind: "dictionary", format: f })])} />}
         </>}>
         {project && <div className="muted small row ishare"><Users {...ic} size={12} />{L(`项目内共享：「${project.name}」的 ${st.sessions.filter((s) => s.project_id === project.id).length} 个对话都能看到这些表`, `Shared in project “${project.name}”: visible to its ${st.sessions.filter((s) => s.project_id === project.id).length} chats`)}</div>}
@@ -153,7 +194,11 @@ export function DataPanel() {
         <Section title={L(`表关系（${rels?.length ?? 0}）`, `Relations (${rels?.length ?? 0})`)} right={
           <>
             <button className="link" onClick={() => setER(true)}>{L("关系图", "Diagram")}</button>
-            <button className="link" onClick={() => setRefreshRel((x) => x + 1)}>{L("重新推断", "Re-infer")}</button>
+            {rMsg && !rSpin && <span className="iflash">{rMsg}</span>}
+            <button className="link infer" disabled={rSpin} title={L("按当前数据重新推断表之间的关联（已确认 / 已否决的不变）", "Infer relations again from the current data (confirmed / rejected ones stay)")}
+              onClick={() => { relBefore.current = new Set(relsRef.current.map((r) => r.id)); inferNext.current = true; startInfer(); reloadRels(); }}>
+              {rSpin ? <><LoaderCircle {...ic} size={12} className="spin" />{L("推断中…", "Inferring…")}</> : L("重新推断", "Re-infer")}
+            </button>
           </>}>
           {(rels ?? []).map((r) => {
             const [b, cls] = relBadge(r.status);

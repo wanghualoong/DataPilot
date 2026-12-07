@@ -10,4 +10,8 @@ OUT="$DEST/datapilot-$(date +%Y%m%d-%H%M%S)-$(git rev-parse --short HEAD).bundle
 git bundle create "$OUT" --all --quiet
 git bundle verify --quiet "$OUT"
 ls -1t "$DEST"/datapilot-*.bundle | tail -n +31 | while read -r f; do rm -f "$f"; done
+# untracked local files (organisation defaults, local notes): copied next to the bundles, latest version only
+LOCAL="$DEST/local-files"; mkdir -p "$LOCAL"
+[ -f Resources/defaults.local.json ] && cp -p Resources/defaults.local.json "$LOCAL/"
+[ -d docs-local ] && rsync -a --delete docs-local/ "$LOCAL/docs-local/"
 echo "backup: $OUT ($(du -h "$OUT" | cut -f1))"

@@ -34,6 +34,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from dataagent import engine  # noqa: E402
 from dataagent.util import clip, json_default  # noqa: E402
 engine.clip = clip
+# stdout of a successful request: up to 400k chars go back to the core, which keeps the full text in
+# workspace/tool-results/ and shows the model head + tail (clipping here would lose the middle for good)
+STDOUT_MAX = 400_000
 engine.json_default = json_default
 
 # protocol streams are UTF-8 whatever the system code page (Chinese Windows: GBK); the core decodes UTF-8
@@ -217,7 +220,7 @@ def _run(eng, r, req):
         with _reqs_lock:
             r.state = "done"
             _async_raise(r.tid, None)   # drop a cancel that raced with completion
-        respond({"id": r.id, "ok": True, "result": result, "stdout": clip(buf.getvalue(), 20000),
+        respond({"id": r.id, "ok": True, "result": result, "stdout": clip(buf.getvalue(), STDOUT_MAX),
                  "ms": int((time.time() - r.t0) * 1000)})
     except BaseException as e:  # noqa: BLE001  (Cancelled arrives asynchronously, possibly as anything DuckDB wraps it in)
         with _reqs_lock:

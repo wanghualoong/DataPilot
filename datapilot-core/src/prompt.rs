@@ -117,7 +117,9 @@ pub fn instruction_block(app_support: &Path, project_root: Option<&Path>) -> Opt
         let mut rules: Vec<PathBuf> = std::fs::read_dir(p.join(".datapilot/rules")).into_iter().flatten().flatten()
             .map(|e| e.path()).filter(|x| x.extension().map(|e| e == "md").unwrap_or(false)).collect();
         rules.sort();
-        for r in rules { let n = r.file_name().unwrap().to_string_lossy().to_string(); add(format!("规则 rules/{n}"), r, p); }
+        // rules limited to some tables (`tables:` front matter) go into the turn context instead (conditional_rules),
+        // so the system prompt stays the same and the gateway's prefix cache keeps hitting
+        for r in rules.into_iter().filter(|r| rule_tables(r).is_none()) { let n = r.file_name().unwrap().to_string_lossy().to_string(); add(format!("规则 rules/{n}"), r, p); }
     }
     if parts.is_empty() { return None; }
     let total: usize = parts.iter().map(|p| p.1.chars().count()).sum();
@@ -127,6 +129,53 @@ pub fn instruction_block(app_support: &Path, project_root: Option<&Path>) -> Opt
         format!("## {l}\n{}", crate::text::truncate_middle(t, cap))
     }).collect::<Vec<_>>().join("\n\n");
     Some(format!("# 项目说明与规则 / Instructions (DATAPILOT)\n以下是用户为你写的长期指令，优先于默认做法（用户本次的明确要求除外）。\n\n{body}"))
+}
+
+/// `.datapilot/rules/*.md` of a project, sorted.
+fn rule_files(project_root: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(project_root.join(".datapilot/rules")).into_iter().flatten().flatten()
+        .map(|e| e.path()).filter(|x| x.extension().map(|e| e == "md").unwrap_or(false)).collect();
+    v.sort();
+    v
+}
+
+/// Front matter of a rule file (`---` … `---` at the top) and the text after it.
+fn split_front(t: &str) -> (Option<&str>, &str) {
+    let Some(rest) = t.strip_prefix("---") else { return (None, t) };
+    let rest = rest.trim_start_matches([' ', '\t']).strip_prefix('\n').or_else(|| rest.strip_prefix("\r\n"));
+    let Some(rest) = rest else { return (None, t) };
+    match rest.find("\n---") {
+        Some(i) => { let body = &rest[i + 4..]; (Some(&rest[..i]), body.split_once('\n').map(|x| x.1).unwrap_or("")) }
+        None => (None, t),
+    }
+}
+
+/// Table patterns of a rule (`tables: sales*, orders` in its front matter); None = always loaded.
+pub fn rule_tables(path: &Path) -> Option<Vec<String>> {
+    let t = std::fs::read_to_string(path).ok()?;
+    let (fm, _) = split_front(&t);
+    let line = fm?.lines().find_map(|l| l.trim().strip_prefix("tables:"))?;
+    let pats: Vec<String> = line.trim().trim_matches(['[', ']']).split([',', ';', ' '])
+        .map(|s| s.trim().trim_matches(['"', '\'']).to_lowercase()).filter(|s| !s.is_empty()).collect();
+    (!pats.is_empty()).then_some(pats)
+}
+
+/// Any rule limited to tables (the caller only asks the kernel for table names when there is one).
+pub fn has_conditional_rules(project_root: &Path) -> bool { rule_files(project_root).iter().any(|r| rule_tables(r).is_some()) }
+
+/// Rules whose `tables:` patterns (glob, case-insensitive) match a table of this session; front matter removed.
+pub fn conditional_rules(project_root: &Path, tables: &[String]) -> Option<String> {
+    let names: Vec<String> = tables.iter().map(|t| t.to_lowercase()).collect();
+    let mut out = vec![];
+    for r in rule_files(project_root) {
+        let Some(pats) = rule_tables(&r) else { continue };
+        let hit = pats.iter().any(|p| crate::tools::agent::glob_regex(p).map(|re| names.iter().any(|n| re.is_match(n))).unwrap_or(false));
+        if !hit { continue; }
+        let Ok(t) = std::fs::read_to_string(&r) else { continue };
+        let body = expand_imports(split_front(&t).1, r.parent().unwrap_or(project_root), project_root, 0).trim().to_string();
+        if !body.is_empty() { out.push(format!("### 规则 rules/{}（适用表：{}）\n{body}", r.file_name().unwrap().to_string_lossy(), pats.join(", "))); }
+    }
+    (!out.is_empty()).then(|| format!("## 与当前数据表相关的规则 / Table rules\n{}", out.join("\n\n")))
 }
 
 /// Always-loaded user layer ("about you"): the user-memory index (incl. the core block kept by consolidation), capped
@@ -177,6 +226,24 @@ pub fn data_files(root: &Path, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rules_limited_to_tables() {
+        let root = std::env::temp_dir().join(format!("dprules-{}", crate::text::short_id(6)));
+        let rd = root.join(".datapilot/rules");
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(rd.join("always.md"), "金额单位为元").unwrap();
+        std::fs::write(rd.join("sales.md"), "---\ntables: sales*, Orders\n---\n销售额含税").unwrap();
+        std::fs::write(rd.join("hr.md"), "---\ntables: [\"emp_*\"]\n---\n工号不可外传").unwrap();
+        let sys = instruction_block(&root.join("none"), Some(&root)).unwrap();
+        assert!(sys.contains("金额单位为元") && !sys.contains("销售额含税") && !sys.contains("工号"), "{sys}");
+        assert!(has_conditional_rules(&root));
+        let c = conditional_rules(&root, &["SALES_2024".into(), "region".into()]).unwrap();
+        assert!(c.contains("销售额含税") && !c.contains("tables:") && !c.contains("工号"), "{c}");
+        assert!(conditional_rules(&root, &["orders".into()]).unwrap().contains("销售额含税"));
+        assert!(conditional_rules(&root, &["region".into()]).is_none());
+        assert!(conditional_rules(&root, &["emp_info".into()]).unwrap().contains("工号不可外传"));
+        std::fs::remove_dir_all(&root).ok();
+    }
     #[test]
     fn user_memory_always_loaded() {
         let sup = std::env::temp_dir().join(format!("dpusermem-{}", crate::text::short_id(6)));

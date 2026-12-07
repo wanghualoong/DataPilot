@@ -16,11 +16,15 @@ pub mod data;
 pub mod db;
 pub mod web;
 pub mod browser;
+pub mod office;
 #[cfg(target_os = "macos")]
 pub mod computer;
 
 #[derive(Clone, Debug)]
-pub struct Contract { pub name: String, pub description: String, pub parameters: Value, pub risk: Risk, pub plan_mode: bool, pub concurrency_safe: bool }
+/// `description_en`: English description sent to local models (their chat templates may escape CJK in tool JSON as
+/// \\uXXXX, ~5 tokens per character); empty = use `description`.
+pub struct Contract { pub name: String, pub description: String, pub parameters: Value, pub risk: Risk, pub plan_mode: bool, pub concurrency_safe: bool,
+                      pub description_en: String }
 
 #[derive(Clone, Debug, Default)]
 pub struct ToolResult { pub content: String, pub is_error: bool, pub display: Option<Value>, pub images: Option<Vec<crate::types::ImagePart>> }
@@ -82,8 +86,11 @@ impl Tool {
     pub fn run(&self, a: &Value, ctx: &ToolCtx) -> Result<ToolResult, String> {
         match &self.remote { Some(r) => crate::mcp::call(r, a, ctx), None => (self.imp.run)(a, ctx) }
     }
-    pub fn spec(&self) -> ToolSpec {
-        ToolSpec { name: self.contract.name.clone(), description: self.contract.description.clone(), parameters: self.contract.parameters.clone() }
+    pub fn spec(&self) -> ToolSpec { self.spec_for(false) }
+    /// `english`: the English description when there is one (local models).
+    pub fn spec_for(&self, english: bool) -> ToolSpec {
+        let d = if english && !self.contract.description_en.is_empty() { &self.contract.description_en } else { &self.contract.description };
+        ToolSpec { name: self.contract.name.clone(), description: d.clone(), parameters: self.contract.parameters.clone() }
     }
 }
 
@@ -92,9 +99,9 @@ pub const ORDER: &[&str] = &[
     "data_import", "data_schema", "sql_query", "python", "data_transform", "data_export", "relation_test", "relation_define", "catalog_update",
     "db_list", "db_schema", "db_query", "db_extract", "db_refresh", "query_save",
     "chart_create", "dashboard_create", "dashboard_update",
-    "memory_write", "memory_search", "memory_forget", "history_search",
+    "memory_write", "memory_search", "memory_forget", "history_search", "history_get",
     "todo_write", "ask_user", "exit_plan_mode", "skill", "save_skill",
-    "list_files", "read_file", "grep", "glob", "write_file", "bash", "web_search", "web_fetch", "agent", "browser", "computer",
+    "list_files", "read_file", "grep", "glob", "write_file", "save_copy", "office", "bash", "web_search", "web_fetch", "agent", "browser", "computer",
 ];
 
 fn impls() -> HashMap<&'static str, Impl> {
@@ -105,6 +112,7 @@ fn impls() -> HashMap<&'static str, Impl> {
     agent::register(&mut m);
     web::register(&mut m);
     browser::register(&mut m);
+    office::register(&mut m);
     #[cfg(target_os = "macos")]
     computer::register(&mut m);
     m
@@ -122,7 +130,7 @@ impl Registry {
             contracts.insert(name.clone(), Contract {
                 name, description: c["description"].as_str().unwrap_or("").to_string(), parameters: c["parameters"].clone(),
                 risk: Risk::parse(c["risk"].as_str().unwrap_or("sandboxed")), plan_mode: c["plan_mode"].as_bool().unwrap_or(false),
-                concurrency_safe: c["concurrency_safe"].as_bool().unwrap_or(false) });
+                concurrency_safe: c["concurrency_safe"].as_bool().unwrap_or(false), description_en: c["description_en"].as_str().unwrap_or("").to_string() });
         }
         let mut imps = impls();
         let mut tools = vec![];

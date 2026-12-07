@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { imeEnter } from "../ime";
 import {
-  Archive, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, FolderSync, FolderX, Info, KeyRound, LoaderCircle, Lock,
-  MessageSquare, Monitor, Moon, PanelLeftClose, Sun, Plus, Pencil, Pin, PinOff, Search, Settings as Gear, SquarePen, Trash2, X,
+  Archive, ChevronDown, ChevronRight, Folder, FolderOpen, FolderPlus, FolderSync, FolderX, Info, KeyRound, LoaderCircle, Lock, LogOut,
+  MessageSquare, UserRoundCog, Monitor, Moon, PanelLeftClose, Sun, Plus, Pencil, Pin, PinOff, Search, Settings as Gear, SquarePen, Trash2, X,
 } from "lucide-react";
 import { ask, pickFolder, reveal } from "../native";
 import { useApp } from "../store";
@@ -12,6 +12,35 @@ import type { ProjectInfo, SessionInfo } from "../protocol/rpc";
 import { Settings } from "./settings/Settings";
 import { IconBtn, MenuHead, MenuItem, MenuSep, Popover, ic } from "./ui";
 import { onTheme, setThemePref, themePref } from "../theme";
+import { mainAccount } from "../models";
+import { patch } from "./settings/common";
+import { FRESH_KEY } from "./settings/NewAPILogin";
+
+/** Logged-in New API account of the main model's provider: initial + name; menu to switch account or log out. */
+function AccountChip() {
+  // select the config object (stable reference) and derive here: a selector returning a fresh object every call
+  // makes zustand v5 re-render forever (white screen)
+  const config = useApp((s) => s.config);
+  const acc = useMemo(() => mainAccount(config), [config]);
+  if (!acc) return null;
+  const logout = async () => {
+    if (!(await ask(L(`退出「${acc.provider}」的账号 ${acc.name}？这个服务的 API Key 会从钥匙串删除，重新登录并选择 Key 后才能继续使用它的模型。`,
+      `Log out ${acc.name} from “${acc.provider}”? Its API key is removed from the keychain; log in and choose a key again to use its models.`)))) return;
+    const st = useApp.getState();
+    await core.request("secret/set", { kind: "api_key", id: acc.providerId, value: null }).catch(st.fail);
+    await patch({ accounts: { [acc.providerId]: null } });
+    try { localStorage.setItem(FRESH_KEY, acc.providerId); } catch { /* storage off */ }
+    st.note(L(`已退出「${acc.provider}」`, `Logged out of “${acc.provider}”`));
+  };
+  return (
+    <Popover up caret={false} className="acct" title={acc.provider} label={
+      <span className="acctbtn"><span className="avatar">{Array.from(acc.name)[0]?.toUpperCase()}</span><span className="ell">{acc.name}</span></span>}>
+      <MenuHead>{acc.provider}{acc.username && acc.username !== acc.name ? ` · ${acc.username}` : ""}</MenuHead>
+      <MenuItem icon={UserRoundCog} onClick={() => useApp.setState({ quickLogin: { providerId: acc.providerId, fresh: true } })}>{L("切换账号…", "Switch account…")}</MenuItem>
+      <MenuItem icon={LogOut} danger onClick={logout}>{L("退出登录…", "Log out…")}</MenuItem>
+    </Popover>
+  );
+}
 
 /** Right-click / ⋯ menu at a fixed position. */
 function ContextMenu({ at, onClose, children }: { at: { x: number; y: number }; onClose: () => void; children: React.ReactNode }) {
@@ -118,15 +147,24 @@ function Footer({ openSettings }: { openSettings: (tab?: string) => void }) {
   const local = useApp((s) => !!s.config?.settings?.localOnly);
   const [theme, setTheme] = useState(themePref());
   useEffect(() => onTheme(() => setTheme(themePref())), []);
+  // vision as the core resolves it: saved capabilities, else the built-in preset for the model name
+  const [vision, setVision] = useState<boolean>();
+  useEffect(() => {
+    const m = r.main?.model;
+    if (!m) { setVision(undefined); return; }
+    core.request("model/preset", { model: m, capabilities: r.main?.capabilities ?? null })
+      .then((x: any) => setVision(!!x.capabilities?.supportsVision)).catch(() => setVision(!!r.main?.capabilities?.supportsVision));
+  }, [r.main?.model, JSON.stringify(r.main?.capabilities ?? null)]);
   const item = (label: string, v?: string | null, fallback = "—") => (
     <div className="fitem"><span className={"dot" + (v ? " ok" : "")} /><span className="muted">{label}</span><span className="ell">{v ?? fallback}</span></div>
   );
   return (
     <div className="sbbottom">
+      <AccountChip />
       <div className="fstatus" onClick={() => openSettings("providers")} title={L("点击打开设置", "Click to open Settings")}>
         {item(L("对话", "Chat"), r.main?.model)}
         {local && item(L("模式", "Mode"), L("本地模式", "Local only"))}
-        {item(L("图片", "Vision"), r.main?.capabilities?.supportsVision ? L("支持", "yes") : null, L("不支持", "no"))}
+        {item(L("图片", "Vision"), vision ? L("支持", "yes") : null, L("不支持", "no"))}
         {item(L("检索", "Search"), L("关键词 + grep", "keyword + grep"))}
       </div>
       <div className="row">

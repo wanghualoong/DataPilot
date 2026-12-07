@@ -12,7 +12,14 @@ type Stage = "checking" | "web" | "loading" | "keys" | "closed" | "failed";
  *  The gateway's own login page opens in a separate window, so every login method it offers works (password,
  *  SSO / OIDC, GitHub …). The full key goes from the gateway straight into the keychain inside the core;
  *  this view only sees masked keys, and the login credential stays in memory. */
-export function NewAPILogin({ provider, onClose, onUsed }: { provider: any; onClose: () => void; onUsed?: () => void }) {
+/** After "log out" in the sidebar the next login for that provider starts with cleared gateway cookies. */
+export const FRESH_KEY = "dp.newapi.fresh";
+function takeFresh(pid: string) {
+  try { if (localStorage.getItem(FRESH_KEY) === pid) { localStorage.removeItem(FRESH_KEY); return true; } } catch { /* storage off */ }
+  return false;
+}
+
+export function NewAPILogin({ provider, onClose, onUsed, fresh = false }: { provider: any; onClose: () => void; onUsed?: () => void; fresh?: boolean }) {
   const origin = (() => { try { return new URL(provider.baseURL).origin; } catch { return ""; } })();
   const [stage, setStage] = useState<Stage>("checking");
   const [info, setInfo] = useState<any>({});
@@ -72,7 +79,7 @@ export function NewAPILogin({ provider, onClose, onUsed }: { provider: any; onCl
       const d = (await core.request("newapi/status", { origin })).status ?? {};
       if (!alive.current) return;
       setInfo(d); infoRef.current = d;
-      await webLogin();
+      await webLogin(fresh || takeFresh(provider.id));
     } catch (e) { setErr((e as Error).message); setStage("failed"); }
   };
   useEffect(() => {

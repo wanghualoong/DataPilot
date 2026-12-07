@@ -538,7 +538,10 @@
     "kind": {
      "enum": [
       "tool",
-      "network"
+      "network",
+      "app",
+      "chrome_install",
+      "office_install"
      ]
     },
     "host": {

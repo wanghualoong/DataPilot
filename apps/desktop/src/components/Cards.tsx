@@ -1,4 +1,4 @@
-import { CircleHelp, ClipboardList, Globe, Search, ShieldAlert } from "lucide-react";
+import { AppWindow, CircleHelp, ClipboardList, FileText, Globe, Search, ShieldAlert } from "lucide-react";
 import { imeEnter } from "../ime";
 import { ic } from "./ui";
 import { useState } from "react";
@@ -38,6 +38,42 @@ export function ApprovalCard({ c }: { c: Extract<Card, { kind: "approval" }> }) 
             <button className="primary" onClick={() => respond(c.id, "approval", "allowOnce")}>{net ? L("开启联网并继续", "Enable network & continue") : L("下载并安装", "Download & install")}</button>
             <span className="sp" />
             <button className={net ? "danger" : ""} onClick={() => respond(c.id, "approval", "deny")}>{net ? L("保持关闭", "Keep off") : L("暂不，用 Bing", "Not now, use Bing")}</button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  // office tool: LibreOffice missing → download once from The Document Foundation
+  if (c.netKind === "office_install") {
+    return (
+      <div className="card approval net">
+        <div className="ctitle"><FileText {...ic} className="accent" />{L("检查文档排版需要 LibreOffice", "Checking document layout needs LibreOffice")}</div>
+        <div className="muted small">{L("本机没有找到 LibreOffice。是否从 The Document Foundation 官网下载（约 300 MB，安装后约 800 MB，仅首次，保存在 DataPilot 数据目录，不影响系统）？它用来把 Word / PPT / Excel 文件渲染成页面图片、转换格式和重算公式，在沙箱里运行、不联网。不安装也可以，本次跳过排版检查。",
+          "No LibreOffice found. Download it from The Document Foundation (~300 MB, ~800 MB installed, once, stored in DataPilot's data folder)? It renders Word / PowerPoint / Excel files to page images, converts formats and recalculates formulas, sandboxed and offline. Otherwise the layout check is skipped this time.")}</div>
+        {answered || (
+          <div className="row">
+            <button className="primary" onClick={() => respond(c.id, "approval", "allowOnce")}>{L("下载并安装", "Download & install")}</button>
+            <span className="sp" />
+            <button onClick={() => respond(c.id, "approval", "deny")}>{L("暂不安装", "Not now")}</button>
+          </div>
+        )}
+      </div>
+    );
+  }
+  // Computer Use: first use of an app in this chat (Codex-style per-app consent)
+  if (c.netKind === "app") {
+    const a = (c.args ?? {}) as { name?: string; bundle?: string; persistable?: boolean };
+    return (
+      <div className="card approval net">
+        <div className="ctitle"><AppWindow {...ic} className="accent" />{L(`允许 DataPilot 查看并操作「${a.name ?? c.host}」？`, `Allow DataPilot to view and operate “${a.name ?? c.host}”?`)}</div>
+        <div className="muted small">{L("Agent 将能读取这个应用的窗口内容、点击和输入。每个会改变界面的操作仍需按权限模式确认。随时可以按 ⌃⌥⎋ 或「停止」中止。",
+          "The agent will be able to read this app's windows, click and type. State-changing actions still follow your permission mode. Press ⌃⌥⎋ or Stop at any time.")}{a.bundle && <span className="mono"> · {a.bundle}</span>}</div>
+        {answered || (
+          <div className="row wrap">
+            <button className="primary" onClick={() => respond(c.id, "approval", "allowSession")}>{L("本对话允许", "Allow for this chat")}</button>
+            {a.persistable && <button title={L("可在 设置 → 扩展 → Computer Use 中撤销", "Revoke in Settings → Extensions → Computer Use")} onClick={() => respond(c.id, "approval", "allowAlways")}>{L("总是允许", "Always allow")}</button>}
+            <span className="sp" />
+            <button className="danger" onClick={() => respond(c.id, "approval", "deny")}>{L("拒绝", "Deny")}</button>
           </div>
         )}
       </div>

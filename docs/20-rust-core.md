@@ -31,7 +31,8 @@ cargo build --release # target/release/datapilot-core（约 3.4 MB）
 | `session.rs` / `compact.rs` / `memory.rs` / `prompt.rs` | 审批与提问的等待、transcript 读写与压缩恢复、尾部切分与微压缩、主题记忆文件、DATAPILOT 分层指令与 skills 目录 |
 | `subagent.rs` | 子 Agent：内置 explore / analyst / researcher 与自定义 Markdown 类型、模型选择、独立 Python 命名空间、全局并发上限、子 Agent 记忆；每次工具调用都走主会话的权限门 |
 | `notes.rs` / `recall.rs` | 会话笔记（快速模型按阈值改写；压缩时笔记有效就代替总结调用）；记忆选择式召回：项目层 + 用户层（`AppSupport/memory/`，键前缀 `user:`，冲突时项目优先），与主模型并行、≤5 条、60KB/会话、`[mem:文件]` 引用按层计数 |
-| `extract.rs` | 回合后后台记忆抽取（与主模型写记忆互斥，条目格式：规则 + 依据 + 状态 + How to apply）；后台任务一次只跑一个，新请求替换待处理的 |
+| `extract.rs` | 回合后后台记忆抽取（与主模型写记忆互斥，条目格式：规则 + 依据 + 状态 + How to apply）；后台任务一次只跑一个，新请求替换待处理的；查重在全部记忆里检索；连续两次失败存到 `memory-pending/` 稍后重试 |
+| `worklog.rs` | 跨对话（0.2.0）：每个有意义的工具结果记一行操作记录（不调模型）；每轮回答后由问答 + 操作 + 会话笔记拼出对话摘要；项目里新开对话时生成「最近的对话」 |
 | `dream.rs` | 项目记忆「做梦」整合：三种触发（Due：≥24 小时且 ≥5 个其他会话，回合后检查；Idle：≥6 小时且记忆有变，server 每 15 分钟检查；Manual：`/dream`）；锁文件 + 快照，失败回滚，保留 `<dir>.prev` 供 `/dream undo`；`MEMORY.md` 顶部 core 块（≤8 行）；依据中的 SQL 只读重跑核对（每次 ≤10 条）；会话摘录（≤10 个会话 / 12k 字，抹掉密钥）；非手动触发时删除过半则放弃；每次运行记入 `.dreams.jsonl` |
 | `tools/computer.rs` | Computer Use（移植自 Swift `ComputerTool`，不依赖外壳）：AX 控件树 + ref（ApplicationServices FFI）、CGEvent 键鼠、`screencapture` + `sips` 截图（主显示器，≤1280 宽）、前台应用用 `lsappinfo`；默认关闭（`computerUseEnabled` 为假时不提供给模型）；改变状态的动作为 external 风险，每轮上限 `computerMaxStepsPerTurn`；敏感 App 黑名单；计划模式与子 Agent 不可用；坐标模式 relative1000 / absolutePixels（qwen2.5-vl） |
 | `mcp.rs` | MCP 客户端（与 Swift `MCPClient` 同一配置 `settings.mcpServers`）：stdio（JSON lines，应答服务端 ping，拒绝 sampling/roots，取消时发 `notifications/cancelled`）与 streamable HTTP（JSON 或 SSE 应答、`Mcp-Session-Id`、走用户代理）；initialize → tools/list（分页）→ tools/call；工具名 `mcp__<server>__<tool>`，一律 external 风险（ask 模式需审批，规则可写 `mcp__server__*`），HTTP 服务器还要过联网开关；输出包在 `<untrusted_tool_output>`；启动时后台连接 |
@@ -52,7 +53,7 @@ M2 新增（界面接入用）：`kernel/call {session, op, params?, timeout?}`�
 与 Swift 版一致：模型服务的代理设为「跟随全局」且全局为「系统」时，按 macOS 系统设置解析——先读 PAC（`scutil --proxy` 的自动配置 URL，支持 `shExpMatch` / `dnsDomainIs` / `host ==` 分支），再退回 HTTPS 代理与例外列表。实测的单位网络中 PAC 对内网网关返回 DIRECT，直接用 HTTPS 代理反而连不上。
 
 ## 尚未移植（见 TODO）
-Google 人机验证窗口、全局 SQLite 记忆（Rust 写 `AppSupport/memory/` 主题文件）。history_search 用扫描 transcript 代替 SQLite 全文索引。未移植的工具在 Rust 版不注册，模型看不到。
+Google 人机验证窗口、全局 SQLite 记忆（Rust 写 `AppSupport/memory/` 主题文件）。history_search / history_get 用 index.sqlite（对话摘要、操作记录、消息全文索引），见 04-memory「跨对话记忆」。未移植的工具在 Rust 版不注册，模型看不到。
 
 
 ## 界面客户端

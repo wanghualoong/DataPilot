@@ -30,6 +30,13 @@ apps/desktop/scripts/build_win.sh   # Mac 上交叉编译 Windows 安装包 → 
 ```
 Windows 交叉编译需要：`rustup target add x86_64-pc-windows-msvc`、`cargo install cargo-xwin`、`brew install makensis llvm`（用 `llvm-rc`）、`~/.local/xwin-bin` 里 `lld-link`/`llvm-lib`/`llvm-rc` 链接、uv。
 Windows Python 运行时：`python3 -I scripts/fetch_vendor.py --target windows` → `build/vendor-win/python`（只装 win_amd64 二进制 wheel，不执行下载的代码）。
+打包时 Tauri 要从 GitHub 下载 NSIS 插件 `nsis_tauri_utils.dll`，网络不稳时会报 `peer closed connection` / `timeout: global`。可以先用 curl 带重试下载到缓存再打包（打包器会校验哈希）：
+```bash
+D=~/Library/Caches/tauri/NSIS; mkdir -p $D/Plugins/x86-unicode/additional
+curl -fL --retry 8 --retry-all-errors -o $D/Plugins/x86-unicode/additional/nsis_tauri_utils.dll \
+  https://github.com/tauri-apps/nsis-tauri-utils/releases/download/nsis_tauri_utils-v0.5.3/nsis_tauri_utils.dll
+touch $D/NSIS.exe   # 占位，让打包器不再整体重新下载（makensis 用 Homebrew 的）
+```
 交叉编译不可用时，在 Windows 上运行 `scripts\windows\build.ps1`。安装包未签名，首次运行 SmartScreen 会提示；实测清单见 `docs/21-windows-test-checklist.md`。
 
 ## 签名与 Gatekeeper

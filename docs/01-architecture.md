@@ -35,7 +35,9 @@ docs/                       本文档
 | 路径 | 内容 |
 |---|---|
 | `config.json` | Provider、模型角色、设置、权限规则（API Key 在钥匙串 / 凭据管理器） |
-| `app.sqlite` | 会话索引、消息全文索引、记忆、事件、情景、Q-SQL、数据集指纹 |
+| `app.sqlite` | 界面用的会话 / 项目索引、消息全文索引（侧栏搜索） |
+| `index.sqlite` | 核心的索引（可删除，按文件重建）：消息全文索引、记忆检索表、操作记录、对话摘要、Q-SQL、数据集指纹 |
+| `memory/` · `memory-pending/` | 用户记忆主题文件；抽取连续失败的对话片段（之后自动重试，最多 14 天） |
 | `sessions/<id>/transcript.jsonl` | 追加式会话记录（消息、压缩点、展示数据、任务） |
 | `sessions/<id>/workspace/` | 沙箱工作区：uploads/ data.duckdb artifacts/ checkpoints/ dashboards/ exports/ notes.md catalog.json cells.jsonl |
 | `sessions/<id>/snapshots/` | 每轮工作区快照（APFS clone，用于回退） |

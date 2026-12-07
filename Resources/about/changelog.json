@@ -2,6 +2,148 @@
   "_note": "更新日志 / Changelog, newest first. Shown in Settings → About and once after an upgrade. Every version bump adds an entry here (a Rust test checks the first entry matches the core version); CHANGELOG.md is generated from this file by scripts/gen_changelog.py.",
   "releases": [
     {
+      "version": "0.3.0",
+      "date": "2026-12-06",
+      "summary_zh": "Computer Use（Mac）：Agent 可以在后台操作电脑上的应用，Excel 通过脚本直接读写和设格式；生成的 Word / PPT / Excel 会逐页渲染检查排版，公式错误会被找出来。",
+      "summary_en": "Computer Use (Mac): the agent can operate apps on your Mac in the background, with Excel read, written and formatted through its scripting interface; generated Word / PowerPoint / Excel files are rendered page by page for layout checks and formula errors are found.",
+      "new": [
+        {
+          "zh": "Computer Use（仅 Mac，设置 → 扩展中开启）：基于 DeepSeek Harness 的开源辅助程序，按应用读取控件树（视觉模型另附窗口截图），按编号点击、输入、滚动、拖动，不抢鼠标；一次调用可放多个步骤；每个会改变界面的操作按权限模式确认",
+          "en": "Computer Use (Mac only, enable in Settings → Extensions): built on DeepSeek Harness's open-source helper; reads an app's control tree (plus a window screenshot for vision models), clicks / types / scrolls / drags by element id without taking over the mouse; several steps per call; every state-changing action follows the permission mode"
+        },
+        {
+          "zh": "按应用授权：每个对话第一次操作某个应用时询问（本对话允许 / 总是允许 / 拒绝），总是允许的应用可在设置里撤销；浏览器、钥匙串、密码管理器、系统设置和 DataPilot 自己不能被操作",
+          "en": "Per-app consent: the first use of an app in a chat asks (allow for this chat / always / deny); always-allowed apps can be revoked in Settings; browsers, Keychain, password managers, System Settings and DataPilot itself are off limits"
+        },
+        {
+          "zh": "全局急停 ⌃⌥⎋：在任何应用里按下都会立即停止所有正在运行的对话",
+          "en": "Global emergency stop ⌃⌥⎋: stops every running chat from any app"
+        },
+        {
+          "zh": "Excel：sheet_read / sheet_write / sheet_format 通过 Excel 的脚本接口读写单元格和设置格式（数字格式、加粗、填充、对齐、自动列宽、筛选、排序、冻结表头），不需要切到前台；目标区域有内容时拒绝写入，写完自动读回",
+          "en": "Excel: sheet_read / sheet_write / sheet_format read, write and format cells (number format, bold, fill, alignment, autofit, autofilter, sort, frozen header) through Excel's scripting interface without bringing it to the front; non-empty targets are refused, writes are read back"
+        },
+        {
+          "zh": "新工具 office：把 Word / PPT / Excel / PDF 渲染成页面图片和每页文字，生成文档后逐页检查溢出、截断、重叠；转换旧格式（doc / ppt / xls）或转 PDF；重算 Excel 公式并列出错误单元格。需要 LibreOffice，首次使用时经你同意从官网下载（校验 SHA-256 和签名），在沙箱里离线运行",
+          "en": "New office tool: renders Word / PowerPoint / Excel / PDF to page images and page text so generated documents are checked page by page for overflow, cut-off text and overlap; converts legacy formats (doc / ppt / xls) or to PDF; recalculates Excel formulas and lists error cells. Uses LibreOffice, downloaded from the official site on first use after you agree (SHA-256 and signature checked), run offline in a sandbox"
+        },
+        {
+          "zh": "新工具 save_copy：把生成的文件复制到桌面、文稿或下载文件夹（每次确认，同名不覆盖）",
+          "en": "New tool save_copy: copies a finished file to your Desktop, Documents or Downloads (confirmed each time, never overwrites)"
+        }
+      ],
+      "improved": [
+        {
+          "zh": "docx / pptx / xlsx 技能改用 office 工具做排版检查和公式重算；Excel 图表用 openpyxl 生成可编辑的原生图表",
+          "en": "docx / pptx / xlsx skills use the office tool for layout checks and recalculation; Excel charts are native editable charts made with openpyxl"
+        },
+        {
+          "zh": "新对话的介绍更新：联网与浏览器、复制到桌面、Excel 操作、接上以前的对话、急停快捷键",
+          "en": "New-chat intro updated: web and browser, copy to Desktop, Excel, picking up earlier chats, emergency stop"
+        }
+      ],
+      "fixed": [
+        {
+          "zh": "对话已经在最底部时，新生成的内容（文字、工具卡片、图片）不再自动跟随滚动；现在会一直跟随，向上翻时停止，翻回底部或发送后恢复",
+          "en": "New output (text, tool cards, images) no longer followed while the chat was at the bottom; it follows again, pauses when you scroll up and resumes at the bottom or on send"
+        },
+        {
+          "zh": "按「停止」后界面要过一会儿才空闲（停止后还在做压缩）",
+          "en": "After Stop the UI stayed busy for a while (compaction ran after stopping)"
+        }
+      ]
+    },
+    {
+      "version": "0.2.0",
+      "date": "2026-12-01",
+      "summary_zh": "跨对话记忆：新对话能接上以前做到哪、算出的结果；记忆条数再多也能找到旧的记忆。",
+      "summary_en": "Cross-chat memory: a new chat picks up where earlier chats left off and what they found; old memories stay findable however many there are.",
+      "new": [
+        {"zh": "操作记录：导入、SQL 查询、派生表、图表、看板、导出、数据库抽取每次记一行（直接取工具结果，不额外调用模型），带项目、对话和时间", "en": "Work log: every import, SQL query, derived table, chart, dashboard, export and database extract is logged as one line (taken from the tool result, no extra model call), with project, chat and time"},
+        {"zh": "对话摘要：每轮回答后更新本对话的摘要（问答、做过的操作、会话笔记），刚聊完马上开新对话也能接上", "en": "Chat summary: rewritten after every answer (Q&A, operations, session notes), so a chat opened right after another one can continue it"},
+        {"zh": "在项目里新开对话时，自动附上最近 5 个对话（日期、标题、一句结论）和最近的操作，约 600 字，只在开头放一次，不影响缓存", "en": "A new chat in a project starts with the 5 most recent chats (date, title, one-line conclusion) and recent operations, about 600 characters, added once so the prompt cache is kept"},
+        {"zh": "新工具 history_get：读取以前某个对话的摘要、某次操作的完整 SQL 和结果，或某条消息的前后原文", "en": "New tool history_get: reads an earlier chat's summary, one operation's full SQL and result, or a message with its neighbours"}
+      ],
+      "improved": [
+        {"zh": "history_search 默认只搜本项目的对话（普通对话只搜普通对话），只有用户明确要求才搜其他项目；先要求所有关键词都命中再放宽，两个字的中文词也能搜；结果带日期和 id，按相关度、新旧和使用次数排序", "en": "history_search looks only at this project's chats (non-project chats in a non-project chat) unless the user explicitly asks for others; all keywords first, then any; two-character Chinese words work; hits carry date and id, ranked by relevance, recency and use"},
+        {"zh": "记忆条数多了以后：自动召回、memory_search 和记忆查重改为在全部记忆里检索（全文检索表，按文件修改时间增量同步），不再只看最新 200 条；按使用次数和新旧排序。2000 条记忆时搜一次约 0.5 毫秒", "en": "Many memories: recall, memory_search and de-duplication search all memories (full-text table, synced incrementally by file time) instead of the newest 200, ranked by use and recency; about 0.5 ms per search with 2000 memories"},
+        {"zh": "记忆抽取连续两次失败（例如网关断开）时，这段对话存到本地，之后自动重试（最多保留 14 天），不再丢掉", "en": "When memory extraction fails twice (gateway down …) that part of the chat is kept on disk and retried later (up to 14 days) instead of being dropped"},
+        {"zh": "提示词：用户说「上次 / 之前 / 刚才」时先看最近的对话，再检索；最多查 4 步；引用旧对话的数字时说明出处和日期，提醒数据可能已变", "en": "Prompt: on \"last time / earlier\" check recent chats first, then search; at most 4 lookup steps; numbers from old chats are cited with date and a note that data may have changed"}
+      ],
+      "fixed": [
+        {"zh": "MEMORY.md 超过 200 行时，最新写入的记忆反而进不了提示词（新条目加在末尾，加载时只取前面）。现在保留核心口径和最常用、最新的条目，其余可检索", "en": "With MEMORY.md over 200 lines the newest memories were left out of the prompt (new lines are appended, loading kept the head). The core block and the most used / newest entries are kept now; the rest is searchable"},
+        {"zh": "history_get 收到不存在的对话 id 时返回真实的最近对话列表，避免本地模型编造 id 后反复重试", "en": "history_get with an unknown chat id returns the real recent chats, so a local model that made up an id does not loop"}
+      ]
+    },
+    {
+      "version": "0.1.16",
+      "date": "2026-11-30",
+      "summary_zh": "左下角显示已登录的 New API 账号，可切换账号或退出；修复全中文标题的记忆会互相覆盖的问题。",
+      "summary_en": "The sidebar shows the logged-in New API account (switch account / log out); memories with all-Chinese titles no longer overwrite each other.",
+      "improved": [
+        {"zh": "登录 New API 网关并选择 Key 后，侧栏左下角显示主对话模型所在服务的账号（优先显示名称，没有则显示用户名）；点击可「切换账号」（清空网关登录状态后重新登录，已选模型不变）或「退出登录」（从钥匙串删除这个服务的 API Key）。只保存名字，登录凭据仍只在内存中。之前登录过的需重新登录一次才会显示", "en": "After logging in to a New API gateway and choosing a key, the sidebar shows the account of the main model's provider (display name, else username); click to switch account (fresh login, models kept) or log out (removes that provider's API key from the keychain). Only the names are stored; log in once more if you logged in before this version"}
+      ],
+      "fixed": [
+        {"zh": "模型保存记忆时若传了空文件名，记忆会存成名为「.md」的文件：不显示在记忆列表里，下一条同样情况的记忆还会把它覆盖。现在空文件名按记忆标题生成文件名（保留中文），已被别的记忆占用时自动加编号；启动时把已有的「.md」改成正常文件名并更新索引", "en": "A memory saved with an empty file name became a hidden '.md' file that the next such memory overwrote. Empty names now fall back to the title (Chinese kept, numbered when taken); existing '.md' files are renamed at startup"}
+      ]
+    },
+    {
+      "version": "0.1.15",
+      "date": "2026-11-28",
+      "summary_zh": "本地模型每轮第一步更快：每轮上下文改为只往后追加，不再改写历史，服务器的前缀缓存可以跨轮复用。",
+      "summary_en": "Faster first step of each turn on local models: per-turn context is append-only, so the server's prefix cache carries across turns.",
+      "improved": [
+        {"zh": "每轮上下文（日期、工作区表清单、规则、笔记等）不再删掉上一轮的再插新的，只追加变化的部分；累计超过 4000 tokens 才整体重写一次。每次请求都是上一次请求原样加上新内容，vLLM、llama.cpp、Ollama 等本地服务（包括混合架构模型）的前缀缓存可以跨轮复用。实测 qwen3.8-27b-local 5 轮对话，每轮第一步首字时间从 6.0/7.2/8.3 秒降到 3.8/4.6/5.6 秒", "en": "Per-turn context (date, workspace tables, rules, notes) is no longer removed and re-inserted; only changed blocks are appended (a full rewrite after 4000 tokens of updates). Every request extends the previous one, so local servers (vLLM, llama.cpp, Ollama, hybrid models) reuse their prefix cache across turns; turn-first TTFT on qwen3.8-27b-local fell from 6.0/7.2/8.3 s to 3.8/4.6/5.6 s"},
+        {"zh": "系统提示里的记忆索引在会话内固定（压缩后重新读取），会话中途写入新记忆不再让整段前缀缓存失效；新记忆照常通过召回带入", "en": "Memory indexes in the system prompt are fixed for the session (reloaded after compaction), so a memory written mid-session no longer invalidates the whole prefix cache; new memories still arrive via recall"},
+        {"zh": "旧截图改为攒够 6 张再统一清理，不再每一步改写历史消息", "en": "Old screenshots are pruned in batches (over 6) instead of rewriting history every step"}
+      ],
+      "fixed": [
+        {"zh": "网关（New API）自己估算 usage 时会把缓存命中数报成 0，DataPilot 据此在日志里误报「缓存失效」；现在识别这种 usage，不再误报", "en": "Usage rebuilt by a New API gateway reports 0 cached tokens; DataPilot no longer logs false cache drops for it"}
+      ]
+    },
+    {
+      "version": "0.1.14",
+      "date": "2026-11-27",
+      "summary_zh": "本地模型每一步少处理约 1.5 万 tokens：工具说明改用英文、MCP 工具按需加载；Python 长输出完整保存，模型能读到中间部分。",
+      "summary_en": "Local models process ~15k fewer tokens per step: English tool descriptions and on-demand MCP tools; long Python output is saved in full.",
+      "fixed": [
+        {"zh": "Python 输出很长时，保存到 tool-results/ 的「完整结果」其实已被截掉中间部分，模型会读错行；现在最多 40 万字原样保存（工具卡片仍只显示 2 万字摘录）", "en": "The 'full' Python output saved to tool-results/ had already lost its middle, so the model read wrong lines; up to 400k characters are now kept (the tool card still shows a 20k excerpt)"}
+      ],
+      "improved": [
+        {"zh": "本地模型（与「仅本地模型」同一判断）改用英文工具说明：实测网关上 qwen 的聊天模板把工具定义里的中文转义成 \\uXXXX，一个汉字约占 5 个 token；改后 qwen3.8-27b-local 每步输入约从 2.8 万降到 1.2 万 tokens。云端模型仍用中文说明", "en": "Local models get English tool descriptions: the gateway's qwen template escaped CJK in tool JSON (~5 tokens per character); per-step input for qwen3.8-27b-local dropped from ~28k to ~12k tokens. Cloud models keep the Chinese descriptions"},
+        {"zh": "MCP 工具较多时按需加载（思路同 Claude Code 的 MCP 工具搜索、Codex 的 tool_search）：定义超过 3000 tokens（或窗口的 1/10）时只给模型一个 tool_search，用关键词或 select:名称 加载需要的工具，加载的工具追加在列表末尾，前缀不变", "en": "Large MCP tool sets load on demand (like Claude Code's MCP tool search / Codex tool_search): over 3000 tokens (or a tenth of the window) only tool_search is offered; loaded tools are appended at the end, keeping the prefix stable"}
+      ]
+    },
+    {
+      "version": "0.1.13",
+      "date": "2026-11-27",
+      "summary_zh": "网关返回 413（请求过大）时自动压缩后重试；项目规则可以只对指定的数据表生效；本地模型把工具调用写成文字时也能执行。",
+      "summary_en": "HTTP 413 (request too large) now compacts and retries; project rules can apply to specific tables only; tool calls written as text by local models still run.",
+      "improved": [
+        {"zh": "模型网关返回 HTTP 413（请求体过大）时，和「上下文超长」一样先压缩再重试，长会话不再这一轮直接失败", "en": "HTTP 413 from the gateway is handled like a context overflow: compact and retry instead of failing the turn"},
+        {"zh": "条件规则：.datapilot/rules/*.md 开头写 ---\ntables: sales*, orders\n--- 时，只在会话里有匹配的数据表时才加载（放在每轮上下文里，系统提示不变，不影响前缀缓存）；没写 tables 的规则照旧总是加载", "en": "Conditional rules: a rule file with 'tables: sales*, orders' front matter loads only when a matching table exists (turn context, the system prompt stays the same); rules without it load as before"},
+        {"zh": "文字形式工具调用兜底：模型没有发起正常的工具调用，而是回复了一个 ```json {\"tool\": …, \"arguments\": …}``` 代码块时，若工具名是已有工具、整条回复基本只有这一个代码块，就当作工具调用执行。默认只对本地模型开启（与「仅本地模型」同一判断），可在 模型角色 → 能力… 里改为开 / 关", "en": "Text tool-call fallback: a reply that is essentially one ```json {\"tool\", \"arguments\"}``` block naming a known tool runs as a tool call. On for local models by default (same rule as local-only mode); switch it in Roles → Capabilities"}
+      ]
+    },
+    {
+      "version": "0.1.12",
+      "date": "2026-11-27",
+      "summary_zh": "Agent 更稳：应用中途退出后的会话能继续用；长回复被截断时自动接着写；限流时按服务端要求等待；超长工具结果完整保存不丢；外部改过的文件不会被悄悄覆盖；快速连问时不再漏记记忆。",
+      "summary_en": "A sturdier agent: sessions interrupted by an app quit keep working; answers cut by the output limit continue automatically; rate limits honour Retry-After; long tool output is saved in full; files edited outside DataPilot are not silently overwritten; quick successive questions no longer skip memory extraction.",
+      "fixed": [
+        {"zh": "应用在工具执行中退出（崩溃、强制退出、断电）后，重新打开的会话会被部分模型服务以 HTTP 400 拒绝，之后每轮都失败；现在会自动补上「工具中断」结果，会话可以继续，以前坏掉的会话也能恢复", "en": "A session whose app quit while a tool ran (crash, force quit, power loss) was rejected by some providers with HTTP 400 on every later turn; the interrupted call now gets an [interrupted] result, so the session (including older broken ones) works again"},
+        {"zh": "快速连续提问时，后台记忆抽取可能漏掉其中几轮对话；抽取失败（网关不通等）也不再丢弃，下一轮重试一次", "en": "Quick successive turns could skip memory extraction for some of them; a failed extraction (gateway down …) is retried once with the next turn"}
+      ],
+      "improved": [
+        {"zh": "回复达到输出长度上限时自动接着写（最多 3 次），长报告不再写到一半停住", "en": "Answers cut by the output limit continue automatically (up to 3 times)"},
+        {"zh": "模型服务限流或繁忙（429 / 503）时按服务端的 Retry-After 等待，没有时用指数退避加随机抖动", "en": "Rate-limited or busy model services (429 / 503): wait for Retry-After, else exponential backoff with jitter"},
+        {"zh": "工具结果超过长度上限时，完整内容保存到工作区 tool-results/，模型看到首尾预览和文件路径，需要时可读取全文（以前中间部分直接丢弃）", "en": "Tool output over the limit is saved in full under the workspace's tool-results/; the model sees head, tail and the path and can read the rest (the middle used to be dropped)"},
+        {"zh": "write_file 不再覆盖本会话读过之后被外部修改的文件，会先要求重新读取", "en": "write_file no longer overwrites a file changed outside DataPilot since this session read it; it asks to read it again first"},
+        {"zh": "MCP 工具按名称固定排序，每次请求的工具列表一致，网关前缀缓存更容易命中；网关返回 cached_tokens 时，缓存命中明显下降会在日志里写明原因", "en": "MCP tools are sorted by name so the tool list stays identical and the gateway prefix cache keeps hitting; when the gateway reports cached_tokens, clear cache drops are explained in the log"},
+        {"zh": "自动压缩点为下一次回复留出空间（取 窗口×阈值 与 窗口−输出预留−缓冲 中较小者），中小窗口模型更少遇到「上下文超长」", "en": "The auto-compaction point leaves room for the next answer (smaller of window × threshold and window − output reserve − buffer)"}
+      ]
+    },
+    {
       "version": "0.1.11",
       "date": "2026-11-25",
       "summary_zh": "开源版不再预设任何单位的模型网关、文档识别服务器和本地模型同步网关（功能都保留，可在设置里填写）；单位可以用本地默认值文件预设这些地址。",

@@ -14,6 +14,12 @@ use crate::types::{Capabilities, ChatMessage, ModelRef, Provider, Role, ToolCall
 /// a gateway idle timeout when it is long).
 pub enum LlmError { Http(u16, String), ContextTooLong(String), Bad(String), Net(String), Cancelled, Cut { idle_secs: u64, msg: String } }
 
+/// The request was refused because it is too big: HTTP 400 naming the context / token limit, or HTTP 413 (request
+/// entity too large — nginx gateways answer an oversized body this way): compact and retry, like a context overflow.
+pub fn context_overflow(code: u16, body_lower: &str) -> bool {
+    code == 413 || (code == 400 && (body_lower.contains("context") || body_lower.contains("too long") || (body_lower.contains("maximum") && body_lower.contains("token"))))
+}
+
 /// Context length a server states in an error body ("maximum context length is 32768 tokens", "max_model_len 32768"…).
 pub fn context_limit_from_error(body: &str) -> Option<usize> {
     let re = regex::Regex::new(r"(?i)(?:maximum context length|max_model_len|max_context_length|context length|context window|context_length)\D{0,24}?(\d{4,7})").ok()?;
@@ -59,6 +65,23 @@ pub struct Completion { pub content: String, pub reasoning: String, pub tool_cal
 pub struct Client { pub provider: Provider, api_key: Option<String>, agent: ureq::Agent, stream_agent: ureq::Agent, pub max_retries: u32 }
 
 pub const STREAM_IDLE: Duration = Duration::from_secs(300);
+
+thread_local! {
+    /// `Retry-After` (seconds) of the last HTTP error on this thread: `post` sets it, `with_retry` (same thread) reads it.
+    static RETRY_AFTER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Wait before retry `attempt` (1-based): the server's `Retry-After` when given (≤ 60 s), else exponential backoff
+/// (2, 4, 8 … s, ≤ 30 s) with ±25 % jitter so parallel clients do not retry in step.
+pub fn retry_delay(attempt: u32, retry_after: Option<u64>, jitter_seed: u64) -> Duration {
+    if let Some(s) = retry_after { return Duration::from_secs(s.clamp(1, 60)); }
+    let base = (1u64 << attempt.min(5)).min(30) * 1000;
+    let j = (jitter_seed % 501) as i64 - 250;                  // -250 ‰ … +250 ‰
+    Duration::from_millis((base as i64 + base as i64 * j / 1000).max(500) as u64)
+}
+
+/// Seconds of a `Retry-After` header (the delta-seconds form; an HTTP date is ignored).
+pub fn parse_retry_after(v: Option<&str>) -> Option<u64> { v.and_then(|s| s.trim().parse::<u64>().ok()) }
 
 /// shExpMatch glob (`*`, `?`), case-insensitive.
 pub fn sh_exp_match(host: &str, pat: &str) -> bool {
@@ -160,11 +183,10 @@ impl Client {
         match r.send_string(&body.to_string()) {
             Ok(resp) => Ok(resp),
             Err(ureq::Error::Status(code, resp)) => {
+                RETRY_AFTER.with(|c| c.set(parse_retry_after(resp.header("retry-after"))));
                 let text = resp.into_string().unwrap_or_default();
                 let low = text.to_lowercase();
-                if code == 400 && (low.contains("context") || low.contains("too long") || (low.contains("maximum") && low.contains("token"))) {
-                    return Err(LlmError::ContextTooLong(text));
-                }
+                if context_overflow(code, &low) { return Err(LlmError::ContextTooLong(text)); }
                 Err(LlmError::Http(code, text))
             }
             Err(e) => Err(LlmError::Net(e.to_string())),
@@ -174,12 +196,14 @@ impl Client {
     fn with_retry<T>(&self, cancel: &AtomicBool, mut f: impl FnMut() -> Result<T, LlmError>) -> Result<T, LlmError> {
         let mut attempt = 0;
         loop {
+            RETRY_AFTER.with(|c| c.set(None));
             let r = f();
             let retry = matches!(&r, Err(LlmError::Http(c, _)) if [408, 429, 500, 502, 503, 504].contains(c)) || matches!(&r, Err(LlmError::Net(_)));
             if retry && attempt < self.max_retries && !cancel.load(Ordering::SeqCst) {
                 attempt += 1;
-                // back off, but wake up at once when the user presses Stop
-                let until = std::time::Instant::now() + Duration::from_secs(1 << attempt);
+                // back off (Retry-After, else exponential with jitter), but wake up at once when the user presses Stop
+                let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0);
+                let until = std::time::Instant::now() + retry_delay(attempt, RETRY_AFTER.with(|c| c.get()), seed);
                 while std::time::Instant::now() < until {
                     if cancel.load(Ordering::SeqCst) { return Err(LlmError::Cancelled); }
                     std::thread::sleep(Duration::from_millis(100));
@@ -280,33 +304,51 @@ impl Client {
     }
 }
 
+/// Cached prompt tokens from a usage object. None when unknown — including usage a New API gateway rebuilt from its own
+/// estimate instead of passing the upstream's through (marked by its `claude_cache_creation_*` fields): there
+/// `cached_tokens` is always 0 even when the server hit its prefix cache, and trusting it would report false cache drops.
+pub fn usage_cached(u: &Value) -> Option<usize> {
+    if u.get("claude_cache_creation_5_m_tokens").is_some() { return None; }
+    u["prompt_tokens_details"]["cached_tokens"].as_u64().or_else(|| u["cached_tokens"].as_u64()).map(|n| n as usize)
+}
+
 /// The output limit was hit before any answer text (all of it went to reasoning).
 pub fn out_of_budget(r: &Completion) -> bool { r.finish.as_deref() == Some("length") && r.content.trim().is_empty() }
 
 /// Request body — same fields and rules as the Swift `buildBody`.
 /// Messages in API order: anything placed between an assistant message with tool calls and its tool results (meta
 /// hints written by older versions, interjections) moves after those results — the API rejects it otherwise.
-pub fn api_order(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
-    let mut out: Vec<&ChatMessage> = Vec::with_capacity(messages.len());
+/// A tool call without a result (the app quit or crashed while the tool ran) gets a synthetic one: strict APIs
+/// reject a request with an unanswered tool call (HTTP 400), which would break every later turn of the session.
+/// Only the request changes; the transcript stays as it was.
+pub const INTERRUPTED: &str = "[interrupted] 应用在工具执行中退出，结果丢失；需要的话请重新执行 / the app quit while this tool ran, the result was lost";
+pub fn api_order(messages: &[ChatMessage]) -> Vec<ChatMessage> {
+    let mut out: Vec<ChatMessage> = Vec::with_capacity(messages.len());
     let mut i = 0;
     while i < messages.len() {
         let m = &messages[i];
-        out.push(m);
+        out.push(m.clone());
         i += 1;
         let ids: Vec<&str> = match (&m.role, &m.tool_calls) {
             (Role::Assistant, Some(tc)) if !tc.is_empty() => tc.iter().map(|c| c.id.as_str()).collect(),
             _ => continue,
         };
         let mut held = vec![];
-        let mut left = ids.len();
-        while i < messages.len() && left > 0 {
+        let mut answered: Vec<&str> = vec![];
+        while i < messages.len() && answered.len() < ids.len() {
             let n = &messages[i];
             match n.role {
-                Role::Tool if n.tool_call_id.as_deref().map(|id| ids.contains(&id)).unwrap_or(false) => { out.push(n); left -= 1; }
+                Role::Tool if n.tool_call_id.as_deref().map(|id| ids.contains(&id) && !answered.contains(&id)).unwrap_or(false) => {
+                    answered.push(n.tool_call_id.as_deref().unwrap_or_default());
+                    out.push(n.clone());
+                }
                 Role::Assistant => break,
-                _ => held.push(n),
+                _ => held.push(n.clone()),
             }
             i += 1;
+        }
+        for c in m.tool_calls.iter().flatten().filter(|c| !answered.contains(&c.id.as_str())) {
+            out.push(ChatMessage::tool(INTERRUPTED, &c.id, &c.name, m.turn_id.as_deref().unwrap_or_default()));
         }
         out.extend(held);
     }
@@ -314,7 +356,7 @@ pub fn api_order(messages: &[ChatMessage]) -> Vec<&ChatMessage> {
 }
 
 pub fn build_body(model: &str, caps: &Capabilities, messages: &[ChatMessage], tools: &[ToolSpec], stream: bool) -> Value {
-    let ordered: Vec<ChatMessage> = api_order(messages).into_iter().cloned().collect();
+    let ordered: Vec<ChatMessage> = api_order(messages);
     let messages = &ordered[..];
     let hermes = caps.tool_call_mode == "hermes";
     let mut sys_prefix = if hermes && !tools.is_empty() { hermes_system_prompt(tools) } else { String::new() };
@@ -430,7 +472,8 @@ impl StreamProcessor {
             return Err(LlmError::Bad(e.get("message").and_then(|m| m.as_str()).map(String::from).unwrap_or_else(|| e.to_string())));
         }
         if let Some(u) = v.get("usage").filter(|u| u.is_object()) {
-            self.usage = Some(Usage { prompt_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as usize, completion_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as usize });
+            let cached = usage_cached(u);
+            self.usage = Some(Usage { prompt_tokens: u["prompt_tokens"].as_u64().unwrap_or(0) as usize, completion_tokens: u["completion_tokens"].as_u64().unwrap_or(0) as usize, cached_tokens: cached });
         }
         let Some(choice) = v.pointer("/choices/0") else { return Ok(()) };
         if let Some(f) = choice.get("finish_reason").and_then(|f| f.as_str()) { self.finish = Some(f.into()); }
@@ -507,6 +550,25 @@ pub fn split_think(t: &str) -> (String, String) {
     }
 }
 
+/// Fallback for models that write a tool call as text: the reply is (almost) only one fenced block
+/// ```json {"tool"|"name": "<known tool>", "arguments"|"args"|"input": {...}}```. Returns the remaining text and the
+/// call; None when there is no such block, more than one block, too much other text, or an unknown tool name.
+pub fn fenced_tool_call(text: &str, known: &[&str]) -> Option<(String, ToolCall)> {
+    let re = regex::Regex::new(r"(?s)```(?:json|tool_call|tool)?[ \t]*\n?(.*?)```").ok()?;
+    let blocks: Vec<regex::Captures> = re.captures_iter(text).collect();
+    if blocks.len() != 1 { return None; }
+    let whole = blocks[0].get(0)?;
+    let rest = format!("{}{}", &text[..whole.start()], &text[whole.end()..]).trim().to_string();
+    if rest.chars().count() > 160 { return None; }
+    let v: Value = serde_json::from_str(blocks[0][1].trim()).ok()?;
+    let name = v.get("tool").or(v.get("name")).and_then(|n| n.as_str())?;
+    if !known.contains(&name) { return None; }
+    let mut args = v.get("arguments").or(v.get("args")).or(v.get("input")).cloned().unwrap_or(json!({}));
+    if let Some(s) = args.as_str() { args = serde_json::from_str(s).ok()?; }
+    if !args.is_object() { return None; }
+    Some((rest, ToolCall { id: format!("call_{}", crate::text::short_id(16)), name: name.to_string(), arguments: args.to_string() }))
+}
+
 /// Light repair for streaming artefacts: empty args, "{..}{..}", missing closing braces.
 pub fn repair_json(s: &str) -> String {
     let t = s.trim();
@@ -560,6 +622,66 @@ mod tests {
                         ChatMessage::new(Role::Assistant, "done")];
         let o: Vec<&str> = api_order(&msgs).iter().map(|m| m.role.as_str()).collect();
         assert_eq!(o, ["user", "assistant", "tool", "user", "assistant"]);
+    }
+    #[test]
+    fn text_tool_call_fallback() {
+        let k = ["sql_query", "python"];
+        let (rest, c) = fenced_tool_call("我来查一下：\n```json\n{\"tool\": \"sql_query\", \"arguments\": {\"sql\": \"select 1\"}}\n```", &k).unwrap();
+        assert_eq!((rest.as_str(), c.name.as_str()), ("我来查一下：", "sql_query"));
+        assert_eq!(c.parsed().unwrap()["sql"], "select 1");
+        assert!(fenced_tool_call("```\n{\"name\":\"python\",\"args\":\"{\\\"code\\\":\\\"1\\\"}\"}\n```", &k).is_some());
+        assert!(fenced_tool_call("```json\n{\"tool\": \"rm_rf\", \"arguments\": {}}\n```", &k).is_none());          // unknown tool
+        assert!(fenced_tool_call("```json\n{\"region\": \"华东\", \"sales\": 3}\n```", &k).is_none());                 // plain data
+        let long = format!("{}\n```json\n{{\"tool\": \"sql_query\", \"arguments\": {{}}}}\n```", "示例说明".repeat(60));
+        assert!(fenced_tool_call(&long, &k).is_none());                                                                 // an explanation with an example
+        let two = "```json\n{\"tool\":\"python\",\"arguments\":{}}\n```\n```json\n{\"tool\":\"python\",\"arguments\":{}}\n```";
+        assert!(fenced_tool_call(two, &k).is_none());
+    }
+    #[test]
+    fn gateway_estimated_usage_has_no_cache_count() {
+        assert_eq!(usage_cached(&json!({"prompt_tokens": 12230, "prompt_tokens_details": {"cached_tokens": 9408}})), Some(9408));
+        assert_eq!(usage_cached(&json!({"prompt_tokens": 100, "cached_tokens": 64})), Some(64));
+        assert_eq!(usage_cached(&json!({"prompt_tokens": 11733, "prompt_tokens_details": {"cached_tokens": 0}, "input_tokens": 0,
+                                        "claude_cache_creation_5_m_tokens": 0, "claude_cache_creation_1_h_tokens": 0})), None);
+        assert_eq!(usage_cached(&json!({"prompt_tokens": 10})), None);
+    }
+    #[test]
+    fn oversized_requests_count_as_context_overflow() {
+        assert!(context_overflow(413, "<html><title>413 request entity too large</title></html>"));
+        assert!(context_overflow(413, ""));
+        assert!(context_overflow(400, "this model's maximum context length is 32768 tokens"));
+        assert!(!context_overflow(400, "invalid api key") && !context_overflow(429, "too long queue"));
+    }
+    #[test]
+    fn retry_waits() {
+        assert_eq!(retry_delay(1, Some(7), 0), Duration::from_secs(7));
+        assert_eq!(retry_delay(1, Some(600), 0), Duration::from_secs(60));
+        assert_eq!(retry_delay(1, None, 250), Duration::from_secs(2));          // no jitter at the middle seed
+        assert_eq!(retry_delay(3, None, 0), Duration::from_millis(6000));       // 8 s − 25 %
+        assert_eq!(retry_delay(9, None, 500), Duration::from_millis(37_500));   // capped 30 s + 25 %
+        assert_eq!((parse_retry_after(Some(" 12 ")), parse_retry_after(Some("Wed, 21 Oct 2026 07:28:00 GMT")), parse_retry_after(None)), (Some(12), None, None));
+    }
+    #[test]
+    fn unanswered_tool_calls_get_a_result() {
+        // transcript of a session whose core quit during the 2nd of two tool calls, then the user wrote again
+        let mut a = ChatMessage::new(Role::Assistant, "");
+        a.tool_calls = Some(vec![crate::types::ToolCall { id: "c1".into(), name: "sql_query".into(), arguments: "{}".into() },
+                                 crate::types::ToolCall { id: "c2".into(), name: "python".into(), arguments: "{}".into() }]);
+        let msgs = vec![ChatMessage::user("q"), a, ChatMessage::tool("ok", "c1", "sql_query", "t"), ChatMessage::user("还在吗")];
+        let o = api_order(&msgs);
+        let roles: Vec<&str> = o.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "tool", "user"]);
+        assert_eq!((o[3].tool_call_id.as_deref(), o[3].name.as_deref()), (Some("c2"), Some("python")));
+        assert!(o[3].content.starts_with("[interrupted]"));
+        // the body sent to the API answers every call
+        let body = build_body("m", &crate::types::Capabilities::preset("m"), &msgs, &[], false);
+        let ids: Vec<&str> = body["messages"].as_array().unwrap().iter().filter_map(|m| m["tool_call_id"].as_str()).collect();
+        assert_eq!(ids, ["c1", "c2"]);
+        // nothing changes for a complete exchange
+        let mut b = ChatMessage::new(Role::Assistant, "");
+        b.tool_calls = Some(vec![crate::types::ToolCall { id: "d1".into(), name: "x".into(), arguments: "{}".into() }]);
+        let full = vec![ChatMessage::user("q"), b, ChatMessage::tool("r", "d1", "x", "t"), ChatMessage::new(Role::Assistant, "done")];
+        assert_eq!(api_order(&full).len(), 4);
     }
     #[test]
     fn hermes_hides_tool_text_while_streaming() {

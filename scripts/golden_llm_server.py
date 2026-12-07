@@ -7,7 +7,7 @@ One-shot requests (no tools: title, notes, memory extraction, recall, compaction
 as SSE when streamed (the core streams one-shot calls too, so gateways don't cut them with a 504).
 Language-neutral on purpose: the Swift core today and a Rust core later replay the same cases against it.
 """
-import json, sys, time
+import json, os, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 CASE = {}
@@ -45,6 +45,9 @@ class H(BaseHTTPRequestHandler):
             return self._json({"choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
                                "usage": {"prompt_tokens": 10, "completion_tokens": 5}})
         n = sum(1 for m in msgs if m.get("role") == "assistant")
+        if os.environ.get("GOLDEN_REQUEST_LOG"):   # prefix-cache test: every streamed tool request, one JSON line
+            with open(os.environ["GOLDEN_REQUEST_LOG"], "a", encoding="utf-8") as f:
+                f.write(json.dumps({"messages": msgs, "tools": body.get("tools")}, ensure_ascii=False) + "\n")
         # sub-agent conversations (own context, shared prompt Resources/prompts/subagent.md) follow "subagent_model"
         first = msgs[0].get("content") if msgs and msgs[0].get("role") == "system" else ""
         sub = isinstance(first, str) and first.startswith("你是 DataPilot 的子 Agent")

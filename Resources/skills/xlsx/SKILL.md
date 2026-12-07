@@ -4,7 +4,7 @@ description: "Use this skill any time a spreadsheet file is the primary input or
 license: Complete terms in LICENSE.txt
 ---
 
-> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. openpyxl, pandas, XlsxWriter are bundled; markitdown is NOT (use `read_file` instead). Formula recalculation via LibreOffice (`scripts/recalc.py`) only works if `soffice` is installed — otherwise write values with openpyxl and tell the user formulas recalc on open in Excel.
+> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. openpyxl, pandas, XlsxWriter are bundled; markitdown is NOT (use `read_file` instead). Do **not** run `scripts/recalc.py` / `soffice` from python or bash (sandbox blocks it) — wherever this skill says `recalc.py`, use the `office` tool: `office(action="recalc", path="outputs/x.xlsx", save=true)` recalculates, keeps the file with computed values and lists error cells (`#REF!`, `#DIV/0!`, `#NAME?` …); fix until it reports 0 errors. Avoid functions LibreOffice lacks or computes differently (e.g. LAMBDA, LET, some dynamic-array functions) when a classic formula works. Charts: native editable charts with `openpyxl.chart` (BarChart / LineChart / PieChart + Reference), not images. Legacy .xls: `office(action="convert", to="xlsx")`. Excel already open on this Mac: Computer Use `sheet_read` / `sheet_write`. If the user declines the LibreOffice download, tell them formulas recalculate when opened in Excel.
 
 
 # XLSX creation, editing, and analysis

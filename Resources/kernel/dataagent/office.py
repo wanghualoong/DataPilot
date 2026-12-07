@@ -148,3 +148,52 @@ def tables(path, ocr=None):
                 for t in p.extract_tables() or []:
                     out.append([[("" if c is None else str(c)).strip() for c in r] for r in t])
     return [t for t in out if len(t) >= 2]
+
+
+# ---------- office tool: page images + formula check (LibreOffice output is produced by the core) ----------
+def render_pages(pdf_path, out_dir, pages=None, max_pages=6, width=1100):
+    """JPEG per page (about `width` px wide) + that page's text, for checking layout after generating a document."""
+    import pypdfium2 as pdfium
+    import pdfplumber
+    from .ocr import page_list
+    pdf = pdfium.PdfDocument(pdf_path)
+    n = len(pdf)
+    wanted = page_list(pages, n)
+    idx = wanted[:max(1, int(max_pages))]
+    os.makedirs(out_dir, exist_ok=True)
+    out = []
+    with pdfplumber.open(pdf_path) as pl:
+        for i in idx:
+            pg = pdf[i]
+            w = pg.get_width() or 600
+            scale = max(0.5, min(width / w, 3.0))
+            p = os.path.join(out_dir, f"page-{i + 1}.jpg")
+            pg.render(scale=scale).to_pil().convert("RGB").save(p, "JPEG", quality=85)
+            text = pl.pages[i].extract_text() or ""
+            out.append({"page": i + 1, "path": p, "text": text[:3000], "chars": len(text)})
+    return {"total": n, "pages": out, "more": len(wanted) > len(idx)}
+
+
+FORMULA_ERRORS = ("#DIV/0!", "#REF!", "#NAME?", "#VALUE!", "#N/A", "#NUM!", "#NULL!")
+
+
+def formula_check(path, limit=100):
+    """Formulas of a workbook and the cells whose (recalculated) value is an error or still empty."""
+    import openpyxl
+    wf = openpyxl.load_workbook(path, data_only=False)
+    wv = openpyxl.load_workbook(path, data_only=True)
+    formulas, errors, empty = 0, [], []
+    for ws in wf.worksheets:
+        vs = wv[ws.title]
+        for row in ws.iter_rows():
+            for c in row:
+                f = c.value if isinstance(c.value, str) else getattr(c.value, "text", None)
+                v = vs[c.coordinate].value
+                if isinstance(f, str) and f.startswith("="):
+                    formulas += 1
+                    if v is None:
+                        empty.append(f"{ws.title}!{c.coordinate}")
+                if isinstance(v, str) and v in FORMULA_ERRORS:
+                    errors.append({"cell": f"{ws.title}!{c.coordinate}", "error": v, "formula": f if isinstance(f, str) else None})
+    return {"formulas": formulas, "errors": errors[:limit], "error_count": len(errors), "empty": empty[:limit], "empty_count": len(empty),
+            "sheets": wf.sheetnames}

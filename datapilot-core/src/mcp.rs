@@ -275,7 +275,7 @@ pub fn sync(cfgs: &[ServerConfig], settings: &Settings) -> BTreeMap<String, Stri
                     if schema.get("type").is_none() { schema["type"] = json!("object"); }
                     let desc = crate::text::prefix(t["description"].as_str().unwrap_or(n), 1000);
                     Some(Arc::new(Tool::remote(Contract { name, description: format!("[MCP {}] {desc}", cfg.name), parameters: schema,
-                                                          risk: Risk::External, plan_mode: false, concurrency_safe: false },
+                                                          risk: Risk::External, plan_mode: false, concurrency_safe: false, description_en: String::new() },
                                                Remote { client: c.clone(), name: n.to_string() })))
                 }).collect();
                 status.insert(label, format!("✅ {} tools", tools.len()));

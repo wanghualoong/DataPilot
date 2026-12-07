@@ -152,7 +152,7 @@ function ProviderEditor({ p, isNew, onDone }: { p: any; isNew: boolean; onDone: 
     for (const k of ["main", "fast", "vision"]) if (roles[k]?.providerId === p.id) r[k] = null;
     const lm: any = {};
     for (const k of Object.keys(marks)) if (k.startsWith(p.id + "|")) lm[k] = null;
-    await patch({ providers: (config?.providers ?? []).filter((x: any) => x.id !== p.id), modelCache: { [p.id]: null }, availableModels: { [p.id]: null }, roles: r, settings: { localMarks: lm } });
+    await patch({ providers: (config?.providers ?? []).filter((x: any) => x.id !== p.id), modelCache: { [p.id]: null }, availableModels: { [p.id]: null }, accounts: { [p.id]: null }, roles: r, settings: { localMarks: lm } });
     await core.request("secret/set", { kind: "api_key", id: p.id, value: null }).catch(() => {});
     onDone();
   };

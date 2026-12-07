@@ -23,10 +23,12 @@ pub fn register(m: &mut HashMap<&'static str, Impl>) {
     m.insert("grep", imp(grep, |a| format!("grep {}{}", sv(a, "pattern"), a["glob"].as_str().map(|g| format!(" ({g})")).unwrap_or_default())));
     m.insert("glob", imp(glob, |a| format!("glob {}", sv(a, "pattern"))));
     m.insert("write_file", imp(write_file, |a| format!("写入 {}", sv(a, "path"))));
+    m.insert("save_copy", imp(save_copy, |a| format!("复制 {} 到{}", sv(a, "path"), user_dir(&sv(a, "to")).map(|d| d.1).unwrap_or("个人文件夹"))));
     // the sub-agent loop needs the session (model, registry, permission gate): executed by Agent::run_subagent
     m.insert("agent", imp(|_, _| Ok(ToolResult::err("agent tool is run by the agent loop")), crate::subagent::summary));
     m.insert("save_skill", imp(save_skill, |a| format!("保存 Skill：{}", sv(a, "name"))));
-    m.insert("history_search", plain(history_search));
+    m.insert("history_search", imp(history_search, |a| format!("查以前的对话：{}", sv(a, "query"))));
+    m.insert("history_get", imp(history_get, |a| format!("读取以前的对话 {}", sv(a, "id"))));
     m.insert("bash", imp(bash, |a| format!("$ {}", text::prefix(&sv(a, "command"), 120))));
 }
 
@@ -113,7 +115,11 @@ fn memory_search(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let qg = bigrams(&q);
     let mut hits: Vec<(f64, String)> = vec![];
     for (d, scope) in memory_dirs(c) {
-        for t in memory::topics(&d, 200) {
+        // all topics via the index (full-text, any count) + the newest; bigram score decides the order as before
+        c.shared.index.mem_sync(&d);
+        let mut ts = c.shared.index.mem_search(&d, &q, 40);
+        for t in c.shared.index.mem_recent(&d, 40) { if !ts.iter().any(|x| x.file == t.file) { ts.push(t); } }
+        for t in ts {
             let all = format!("{} {} {}", t.name, t.description, t.body);
             let g = bigrams(&all);
             let mut score = if qg.is_empty() { 0.0 } else { qg.iter().filter(|x| g.contains(*x)).count() as f64 / qg.len() as f64 };
@@ -194,13 +200,82 @@ fn save_skill(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     Ok(ToolResult::ok(format!("Skill 已保存到 {}", dir.display())))
 }
 
-/// Full-text search over past conversations (index.sqlite, FTS5 trigram).
+/// Words in the user's own message that ask for other projects / every chat. scope "all" is honoured only then: a
+/// model that widens the search by itself brings another project's numbers into this one (seen with local models).
+const ALL_CUES: &[&str] = &["其他项目", "别的项目", "另一个项目", "所有项目", "全部项目", "其他对话", "别的对话", "所有对话", "全部对话",
+                            "所有的对话", "跨项目", "普通对话", "other project", "all project", "all chats", "every chat", "all conversations"];
+const ALL_DENIED: &str = "用户没有要求查其他项目或全部对话，scope:\"all\" 未执行。直接告诉用户本项目没有相关记录。";
+fn all_allowed(c: &ToolCtx) -> bool {
+    if c.shared.project_root.is_none() && c.shared.user_text.lock().unwrap().is_empty() { return false; }
+    let t = c.shared.user_text.lock().unwrap().to_lowercase();
+    ALL_CUES.iter().any(|w| t.contains(w))
+}
+
+/// Step 1 of the cross-session lookup (search → get): past chats of this project (or of the non-project chats;
+/// scope "all" = every chat) matching the query — chat summaries, work-log lines and raw messages, best first, each
+/// with date and id for history_get.
 fn history_search(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let q = sv(a, "query");
     if q.trim().is_empty() { return Ok(ToolResult::err("empty query")); }
-    let hits = c.shared.index.search_messages(&q, &c.shared.id, 15);
-    if hits.is_empty() { return Ok(ToolResult::ok("无匹配")); }
-    Ok(ToolResult::ok(hits.iter().map(|(_, t, snip)| format!("- 《{t}》 {}", snip.replace('\n', " "))).collect::<Vec<_>>().join("\n")))
+    if a["scope"] == "all" && !all_allowed(c) { return Ok(ToolResult::err(ALL_DENIED)); }
+    let scope = if a["scope"] == "all" { crate::index::Scope::All } else { crate::index::Scope::of(c.shared.project_root.as_deref()) };
+    let limit = a["limit"].as_u64().unwrap_or(10).clamp(1, 30) as usize;
+    let hits = c.shared.index.history_search(&q, &scope, &c.shared.id, limit);
+    let where_ = match scope { crate::index::Scope::All => "所有对话", crate::index::Scope::Plain => "普通对话（不含项目）", crate::index::Scope::Project(_) => "本项目的对话" };
+    if hits.is_empty() {
+        return Ok(ToolResult::ok(format!("{where_}里没有关于「{q}」的记录。{}", if matches!(scope, crate::index::Scope::All) { "" }
+                                         else { "（其他项目未搜索）" })));
+    }
+    let lines: Vec<String> = hits.iter().map(|h| {
+        let id = match h.kind.as_str() { "summary" => format!("id:{}", h.session), "log" => format!("log:{}", h.id), _ => format!("msg:{}/{}", h.session, h.id) };
+        let label = match h.kind.as_str() { "summary" => "对话摘要", "log" => "操作", _ => "原文" };
+        format!("- [{id}] {} 《{}》 {label}：{}", crate::worklog::ymd(h.ts), text::prefix(&h.title, 40), text::prefix(&h.snippet, 220))
+    }).collect();
+    Ok(ToolResult::ok(format!("在{where_}里找到 {} 条（按相关度和时间排序）：\n{}\n下一步：history_get 取最相关 1–2 条的详情（id 照抄方括号内容）。引用旧对话里的数字时说明出处，并提醒数据可能已变。",
+                              hits.len(), lines.join("\n"))))
+}
+
+/// Step 2: details of a search hit or timeline entry. `id:<session>` = that chat's summary (or its first questions when
+/// it has none); `log:<n>` = one work-log line in full (SQL + result); `msg:<session>/<msg>` = that message with its
+/// neighbours. Chats of other projects are only readable when the id came from a scope:"all" search.
+fn history_get(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
+    let raw = sv(a, "id").trim().trim_matches(['[', ']']).to_string();
+    let ix = &c.shared.index;
+    let mine = c.shared.project_root.as_ref().map(|p| p.to_string_lossy().to_string());
+    let all = a["scope"] == "all" && all_allowed(c);
+    let foreign = |sid: &str| -> bool { !all && ix.session_project(sid).is_some_and(|p| p != mine) };
+    let deny = |sid: &str| ToolResult::err(format!("{sid} 属于别的项目或普通对话；确实需要时用 history_search(scope:\"all\") 找到后再以 scope:\"all\" 读取"));
+    if let Some(n) = raw.strip_prefix("log:") {
+        let Some((sid, ts, kind, title, detail)) = n.trim().parse::<i64>().ok().and_then(|n| ix.worklog_get(n)) else { return Ok(ToolResult::err(format!("没有这条操作记录：{raw}"))) };
+        if foreign(&sid) { return Ok(deny(&sid)); }
+        return Ok(ToolResult::ok(format!("{} 《{}》[id:{sid}] {kind}：{title}\n{detail}", crate::worklog::ymd(ts), ix.title(&sid).unwrap_or_default())));
+    }
+    if let Some(rest) = raw.strip_prefix("msg:") {
+        let Some((sid, mid)) = rest.split_once('/') else { return Ok(ToolResult::err("msg id 格式：msg:<会话id>/<消息id>")) };
+        if foreign(sid) { return Ok(deny(sid)); }
+        let w = ix.message_window(sid, mid, 2);
+        if w.is_empty() { return Ok(ToolResult::err(format!("找不到这条消息：{raw}"))); }
+        let body: Vec<String> = w.iter().map(|(id, t)| format!("{}{}", if id == mid { "▶ " } else { "" }, text::prefix(t, 1500))).collect();
+        return Ok(ToolResult::ok(format!("《{}》[id:{sid}] 命中消息前后：\n{}", ix.title(sid).unwrap_or_default(), body.join("\n---\n"))));
+    }
+    let sid = raw.strip_prefix("id:").unwrap_or(&raw).trim();
+    if sid.is_empty() { return Ok(ToolResult::err("缺少 id")); }
+    if sid == c.shared.id { return Ok(ToolResult::err("这就是当前对话")); }
+    if foreign(sid) { return Ok(deny(sid)); }
+    if let Some((title, ts, body)) = ix.summary_get(sid) {
+        return Ok(ToolResult::ok(format!("《{title}》[id:{sid}] 截至 {} 的对话摘要：\n{body}\n（某一步的 SQL 和结果用 history_get log:<编号> 取；数据可能已变）", crate::worklog::ymd(ts))));
+    }
+    let first = ix.session_messages(sid, 12);
+    if first.is_empty() {
+        // a made-up id (seen with local models): hand back the real ones instead of an error to retry blindly
+        let real = crate::worklog::timeline(ix, &crate::index::Scope::of(c.shared.project_root.as_deref()), &c.shared.id);
+        return Ok(ToolResult::err(match real {
+            Some(t) => format!("没有 id 为「{sid}」的对话。只能用下面方括号里的真实 id：\n{t}"),
+            None => format!("没有 id 为「{sid}」的对话，本项目也没有以前的对话记录。直接告诉用户没有找到。"),
+        }));
+    }
+    Ok(ToolResult::ok(format!("《{}》[id:{sid}]（没有摘要，以下是开头的消息）：\n{}", ix.title(sid).unwrap_or_default(),
+                              first.iter().map(|m| text::prefix(m, 600)).collect::<Vec<_>>().join("\n---\n"))))
 }
 
 // ---------- files ----------
@@ -225,8 +300,26 @@ fn list_files(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     Ok(ToolResult::ok(if lines.is_empty() { "(empty)".into() } else { lines.join("\n") }))
 }
 
+/// (mtime, size) of a file now.
+fn file_state(p: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+fn remember_file(c: &ToolCtx, p: &Path) {
+    if let Some(s) = file_state(p) { c.shared.files_seen.lock().unwrap().insert(canon(p), s); }
+}
+
+/// write_file over an existing file this session read or wrote before, which has changed on disk since (someone
+/// edited it outside DataPilot): refuse until it is read again. Files the session never touched are not checked.
+pub fn stale_write(seen: &HashMap<PathBuf, (std::time::SystemTime, u64)>, p: &Path) -> Option<String> {
+    let before = seen.get(&canon(p))?;
+    let now = file_state(p)?;
+    (now != *before).then(|| format!("{} 在上次读取 / 写入之后被修改过（可能是用户在外部编辑），为避免覆盖对方的改动，请先用 read_file 重新读取，再决定如何写入 / the file changed on disk since this session last read or wrote it: read it again first", p.display()))
+}
+
 fn read_file(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let u = resolve_in(&sv(a, "path"), &c.read_roots())?;
+    remember_file(c, &u);
     let ext = u.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     let off = (a["offset"].as_i64().unwrap_or(1).max(1)) as usize;
     let fname = u.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
@@ -370,10 +463,50 @@ fn glob(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
 
 fn write_file(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
     let u = write_url(c, &sv(a, "path"))?;
+    if let Some(e) = stale_write(&c.shared.files_seen.lock().unwrap(), &u) { return Ok(ToolResult::err(e)); }
     if let Some(p) = u.parent() { std::fs::create_dir_all(p).map_err(|e| e.to_string())?; }
     std::fs::write(&u, sv(a, "content")).map_err(|e| e.to_string())?;
+    remember_file(c, &u);
     let base = format!("{}/", c.shared.project_root.as_deref().unwrap_or(c.workspace()).display());
     Ok(ToolResult::with(format!("已写入 {}", u.display().to_string().replace(&base, "")), json!({"kind": "file", "path": u.display().to_string()})))
+}
+
+/// Desktop / Documents / Downloads of the user (macOS and Windows use the same folder names under the home folder).
+fn user_dir(to: &str) -> Option<(&'static str, &'static str)> {
+    match to.trim().to_lowercase().as_str() {
+        "desktop" | "桌面" => Some(("Desktop", "桌面")),
+        "documents" | "文稿" | "文档" => Some(("Documents", "文稿")),
+        "downloads" | "下载" => Some(("Downloads", "下载")),
+        _ => None,
+    }
+}
+
+/// `dir/name`, or "stem (1).ext", "stem (2).ext"… when taken (never overwrites).
+pub fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let (stem, ext) = match name.rfind('.') { Some(i) if i > 0 => (&name[..i], &name[i..]), _ => (name, "") };
+    let mut dst = dir.join(name);
+    let mut i = 1;
+    while dst.exists() { dst = dir.join(format!("{stem} ({i}){ext}")); i += 1; }
+    dst
+}
+
+/// Copies a finished file out of the sandbox into the user's Desktop / Documents / Downloads (external risk: the user
+/// approves each copy). The kernel sandbox stays closed: Python / bash still write only the workspace and outputs/.
+fn save_copy(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
+    let src = resolve_in(&sv(a, "path"), &c.read_roots())?;
+    if !src.is_file() { return Ok(ToolResult::err(format!("不是文件或不存在：{} / not a file", sv(a, "path")))); }
+    let Some((sub, zh)) = user_dir(&sv(a, "to")) else { return Ok(ToolResult::err("to 只能是 desktop / documents / downloads")) };
+    let dir = crate::platform::home().join(sub);
+    if !dir.is_dir() { return Ok(ToolResult::err(format!("找不到{zh}文件夹：{}", dir.display()))); }
+    let name = a["filename"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)
+        .unwrap_or_else(|| src.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default());
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
+        return Ok(ToolResult::err("filename 只能是文件名，不能带路径 / filename must be a plain name"));
+    }
+    let dst = free_name(&dir, &name);
+    std::fs::copy(&src, &dst).map_err(|e| format!("复制失败：{e}"))?;
+    let renamed = if dst.file_name().map(|f| f.to_string_lossy() != name.as_str()).unwrap_or(false) { "（同名文件已存在，没有覆盖，改用了新名字）" } else { "" };
+    Ok(ToolResult::with(format!("已复制到{zh}：{}{renamed}", dst.display()), json!({"kind": "file", "path": dst.display().to_string()})))
 }
 
 fn bash(a: &Value, c: &ToolCtx) -> Result<ToolResult, String> {
@@ -423,5 +556,34 @@ mod tests {
         assert!(r.is_match("a/b/c.csv") && r.is_match("x.xlsx") && !r.is_match("a.md"));
         let r = glob_regex("sales_*.xlsx").unwrap();
         assert!(glob_match(&r, "sales_*.xlsx", "data/sales_2024.xlsx"));
+    }
+    #[test]
+    fn copies_never_overwrite() {
+        let d = std::env::temp_dir().join(format!("dp-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        assert_eq!(free_name(&d, "a.xlsx"), d.join("a.xlsx"));
+        std::fs::write(d.join("a.xlsx"), "x").unwrap();
+        std::fs::write(d.join("a (1).xlsx"), "x").unwrap();
+        assert_eq!(free_name(&d, "a.xlsx"), d.join("a (2).xlsx"));
+        assert_eq!(free_name(&d, "noext"), d.join("noext"));
+        assert_eq!(user_dir("桌面"), Some(("Desktop", "桌面")));
+        assert_eq!(user_dir("Downloads").unwrap().0, "Downloads");
+        assert!(user_dir("/etc").is_none());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test]
+    fn write_refused_after_outside_edit() {
+        let d = std::env::temp_dir().join(format!("dp-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("report.md");
+        std::fs::write(&f, "v1").unwrap();
+        let mut seen = HashMap::new();
+        assert!(stale_write(&seen, &f).is_none());                       // never read: not checked
+        seen.insert(canon(&f), file_state(&f).unwrap());
+        assert!(stale_write(&seen, &f).is_none());                       // unchanged since read
+        std::fs::write(&f, "v2 edited outside").unwrap();                // size changes
+        assert!(stale_write(&seen, &f).unwrap().contains("read_file"));
+        assert!(stale_write(&seen, &d.join("new.md")).is_none());        // new file
+        std::fs::remove_dir_all(&d).ok();
     }
 }

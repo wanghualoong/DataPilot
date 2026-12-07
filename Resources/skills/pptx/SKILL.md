@@ -4,7 +4,7 @@ description: "Use this skill any time a .pptx or .potx file is involved in any w
 license: Complete terms in LICENSE.txt
 ---
 
-> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. Read: `read_file` on the .pptx (one block per slide). Create/edit: prefer **python-pptx** (bundled; native editable charts via `pptx.chart`). pptxgenjs needs node; markitdown / LibreOffice / Poppler thumbnails only if installed.
+> **DataPilot environment (modified from anthropics/skills@2c5958e, Apache-2.0 §4).** Work inside the sandbox: write outputs to `outputs/` (project) or `exports/`. Read: `read_file` on the .pptx (one block per slide). Create/edit: prefer **python-pptx** (bundled; native editable charts via `pptx.chart`). pptxgenjs needs node; markitdown / Poppler are not bundled. **Never call `soffice` / `scripts/office/soffice.py` / `thumbnail.py` from python or bash** (sandbox blocks it) — for visual QA use the `office` tool: `office(action="render", path="outputs/deck.pptx", pages="1-6")` returns one image + text per slide; check for text overflowing boxes, overlaps, off-slide elements and low contrast, fix, render again. Legacy .ppt: `office(action="convert", path="old.ppt", to="pptx")`. If the user declines the LibreOffice download, skip the visual check and say so.
 
 
 # PPTX creation, editing, and analysis

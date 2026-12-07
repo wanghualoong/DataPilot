@@ -70,6 +70,11 @@ pub struct Shared {
     pub compact_requested: AtomicBool,
     /// A manual compaction (not a turn) holds the agent: `turn/start` waits for it instead of refusing.
     pub compacting: AtomicBool,
+    /// Files read or written by this session's tools: path → (mtime, size) at that moment. write_file refuses to
+    /// overwrite one that changed on disk since (edited outside DataPilot) until it is read again.
+    pub files_seen: Mutex<HashMap<PathBuf, (std::time::SystemTime, u64)>>,
+    /// The user's message of the running turn (tools that must follow an explicit user request check it).
+    pub user_text: Mutex<String>,
 }
 
 impl Shared {
@@ -79,7 +84,8 @@ impl Shared {
         Shared { id, paths, workspace, project_root, kernel, perms, settings, secrets, broker: Broker::default(), todos: Mutex::new(json!([])),
                  transcript, index, datasets: Mutex::new(vec![]), family: Mutex::new(vec![]), pending_qsql: Mutex::new(vec![]), interjections: Mutex::new(vec![]),
                  computer_steps: AtomicUsize::new(0), model_caps: Mutex::new(None), ui: None,
-                 network: AtomicBool::new(false), writer: Mutex::new(()), compact_requested: AtomicBool::new(false), compacting: AtomicBool::new(false) }
+                 network: AtomicBool::new(false), writer: Mutex::new(()), compact_requested: AtomicBool::new(false), compacting: AtomicBool::new(false), files_seen: Mutex::new(HashMap::new()),
+                 user_text: Mutex::new(String::new()) }
     }
     pub fn outputs_dir(&self) -> Option<PathBuf> { self.project_root.as_ref().map(|r| r.join("outputs")) }
     pub fn network(&self) -> bool { self.network.load(Ordering::SeqCst) }

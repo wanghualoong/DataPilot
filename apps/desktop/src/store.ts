@@ -34,7 +34,7 @@ interface AppState {
   /** first-run wizard (no provider or no main model) */
   onboarding: boolean;
   /** "Log in & choose key" sheet */
-  quickLogin: boolean;
+  quickLogin: boolean | { providerId?: string; fresh?: boolean };
   /** built-in defaults of this build (core app/defaults): provider presets, OCR server, sync gateways */
   defaults?: { providerPresets?: any[]; docParseServer?: string; localModelSyncHosts?: string[] };
   /** original-page view of a scanned PDF / image (PageCompare) */
@@ -48,6 +48,7 @@ interface AppState {
   newChat(projectId?: string): Promise<void>;
   send(text: string, skill?: string, hidden?: string): Promise<void>;
   cancel(): Promise<void>;
+  stopAll(): Promise<void>;
   respond(cardId: string, kind: "approval" | "question" | "plan", answer: string, feedback?: string): Promise<void>;
   withdraw(id: string): Promise<void>;
   setMode(m: Mode): Promise<void>;
@@ -223,6 +224,13 @@ export const useApp = create<AppState>((set, get) => {
     async cancel() {
       const id = get().selected;
       if (id) await core.request("turn/cancel", { session: id }).catch(get().fail);
+    },
+
+    /** ⌃⌥⎋: stop every chat that is running (not only the one on screen). */
+    async stopAll() {
+      const running = Object.entries(get().chats).filter(([, c]) => c.running).map(([id]) => id);
+      await Promise.all(running.map((id) => core.request("turn/cancel", { session: id }).catch(() => {})));
+      if (running.length) get().note(L("已急停（⌃⌥⎋）", "Emergency stop (⌃⌥⎋)"));
     },
 
     async respond(cardId, kind, answer, feedback) {

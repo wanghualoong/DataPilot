@@ -11,7 +11,7 @@ use super::{send, Server};
 use crate::types::{ChatMessage, ImagePart, ModelRef, ToolSpec};
 
 /// Methods that block (network, process shutdown, file moves): answered from a worker thread.
-pub const ASYNC: &[&str] = &["config/set", "secret/set", "provider/models", "provider/probe", "net/test", "chrome/install",
+pub const ASYNC: &[&str] = &["config/set", "secret/set", "provider/models", "provider/probe", "net/test", "chrome/install", "office/install",
     "newapi/status", "newapi/login", "newapi/tokens", "newapi/use", "newapi/create", "newapi/logout",
     "project/delete_data", "project/remove", "session/delete", "session/export", "session/fork", "app/doctor", "models/sync_local", "docparse/test", "docparse/page", "docparse/export", "app/diagnostics",
     "backup/export", "backup/preview", "backup/import"];
@@ -20,9 +20,9 @@ pub const METHODS: &[&str] = &["session/list", "session/create", "session/rename
     "session/touch", "session/search", "session/history", "session/export",
     "project/list", "project/open", "project/relink", "project/remove", "project/delete_data",
     "config/get", "config/set", "secret/set", "secret/has", "provider/models", "provider/probe", "net/test",
-    "chrome/status", "chrome/install", "newapi/status", "newapi/login", "newapi/tokens", "newapi/use", "newapi/create", "newapi/logout",
+    "chrome/status", "chrome/install", "office/status", "office/install", "newapi/status", "newapi/login", "newapi/tokens", "newapi/use", "newapi/create", "newapi/logout",
     "memory/topics", "memory/instructions", "dashboard/list", "dashboard/get", "dashboard/save", "dashboard/patch", "dashboard/pin", "dashboard/delete",
-    "skill/list", "skill/get", "skill/save", "skill/delete", "files/list", "files/import", "files/save", "files/image", "computer/permissions", "computer/request", "app/about", "app/defaults",
+    "skill/list", "skill/get", "skill/save", "skill/delete", "files/list", "files/import", "files/save", "files/image", "computer/permissions", "computer/request", "computer/apps", "computer/revoke", "app/about", "app/defaults",
     "session/fork", "app/doctor", "model/preset", "models/sync_local", "docparse/test", "docparse/page", "docparse/export", "app/diagnostics",
     "backup/list", "backup/export", "backup/preview", "backup/import"];
 
@@ -289,6 +289,18 @@ impl Server {
                 let exe = crate::chrome::install(&app_support, &agent, &move |t: &str| me.notify("core/notice", json!({"topic": "chrome", "text": t})))?;
                 Ok(json!({"path": exe}))
             }
+            "office/status" => {
+                let exe = crate::office::find(&app_support);
+                let managed = exe.as_ref().map(|e| e.starts_with(crate::office::install_dir(&app_support))).unwrap_or(false);
+                Ok(json!({"path": exe, "managed": managed}))
+            }
+            "office/install" => {
+                let (agent, _) = crate::llm::http_agent(crate::office::BASE, &self.settings(), 120)?;
+                let me = self.clone();
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let exe = crate::office::install(&app_support, &agent, &cancel, &move |t: &str| me.notify("core/notice", json!({"topic": "office", "text": t})))?;
+                Ok(json!({"path": exe}))
+            }
             // ---------- New API gateway ----------
             "newapi/status" | "newapi/login" | "newapi/tokens" | "newapi/use" | "newapi/create" | "newapi/logout" => {
                 let origin = crate::newapi::origin(s(p, "origin")?)?;
@@ -305,8 +317,12 @@ impl Server {
                     "newapi/logout" => { crate::newapi::logout(&agent, &origin, &a); Ok(json!({})) }
                     _ => {   // full key → secret store for `provider_id`; the UI only sees the masked form
                         let key = crate::newapi::full_key(&agent, &origin, &a, p["token_id"].as_i64().ok_or("missing token_id")?)?;
-                        self.core.secrets.set("api_key", s(p, "provider_id")?, Some(&key))?;
-                        Ok(json!({"stored": true, "masked": crate::newapi::mask(&key), "reload": self.reload()}))
+                        let pid = s(p, "provider_id")?;
+                        self.core.secrets.set("api_key", pid, Some(&key))?;
+                        // account names (not secrets) for the sidebar; the login credential itself is never stored
+                        let account = crate::newapi::user_self(&agent, &origin, &a);
+                        if let Some(acc) = &account { let _ = patch_config(&cfg_path, &json!({"accounts": {pid: acc}})); }
+                        Ok(json!({"stored": true, "masked": crate::newapi::mask(&key), "account": account, "reload": self.reload()}))
                     }
                 }
             }
@@ -421,7 +437,7 @@ impl Server {
                 Ok(json!({"path": path}))
             }
             // ---------- Computer Use permissions ----------
-            "computer/permissions" | "computer/request" => computer_rpc(method, p),
+            "computer/permissions" | "computer/request" | "computer/apps" | "computer/revoke" => computer_rpc(&self.core.paths, method, p),
             // About page: credits.json and the bundled license files (repo root in dev builds)
             // built-in defaults of this distribution (defaults.json + optional defaults.local.json)
             "app/defaults" => Ok(crate::defaults::to_json(crate::defaults::get())),
@@ -764,21 +780,19 @@ impl Server {
 }
 
 /// Computer Use permissions (macOS AX / screen recording); other platforms report `supported: false`.
+/// The grants belong to the bundled "DataPilot Computer Use" helper app, not to DataPilot itself.
 #[cfg(target_os = "macos")]
-fn computer_rpc(method: &str, p: &Value) -> Result<Value, String> {
+fn computer_rpc(paths: &crate::paths::Paths, method: &str, p: &Value) -> Result<Value, String> {
     use crate::tools::computer as cu;
-    if method == "computer/permissions" {
-        return Ok(json!({"supported": true, "accessibility": cu::has_accessibility(), "screen_recording": cu::has_screen_recording()}));
-    }
-    Ok(json!({"granted": match s(p, "kind")? {
-        "accessibility" => cu::request_accessibility(),
-        "screen_recording" => cu::request_screen_recording(),
-        k => return Err(format!("unknown kind {k}")),
-    }}))
+    if method == "computer/permissions" { return Ok(cu::permissions(paths)); }
+    if method == "computer/apps" { return Ok(json!({"apps": cu::grants(paths)})); }
+    if method == "computer/revoke" { cu::revoke(paths, s(p, "id")?)?; return Ok(json!({})); }
+    cu::request_permission(paths, s(p, "kind")?, p["lang"].as_str() != Some("en"))
 }
 #[cfg(not(target_os = "macos"))]
-fn computer_rpc(method: &str, _p: &Value) -> Result<Value, String> {
+fn computer_rpc(_paths: &crate::paths::Paths, method: &str, _p: &Value) -> Result<Value, String> {
     if method == "computer/permissions" { Ok(json!({"supported": false, "accessibility": false, "screen_recording": false})) }
+    else if method == "computer/apps" { Ok(json!({"apps": []})) }
     else { Err("Computer Use 目前只支持 macOS / macOS only".into()) }
 }
 

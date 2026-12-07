@@ -114,16 +114,20 @@ function EmptyHint() {
       {[L("数据文件：Excel、CSV、Parquet、JSON — 拖进窗口或点回形针上传", "Data files: Excel, CSV, Parquet, JSON — drag in or click the paperclip"),
         L("文档与图片：PDF、Word、PPT、扫描件和照片（自动识别文字，可「原页对照」核对）", "Documents & images: PDF, Word, PPT, scans and photos (text is recognized; check it with “Compare with page”)"),
         L("数据库：在右侧「数据」面板添加连接（支持 SSH 隧道），直接查询库里的表", "Databases: add a connection in the Data panel on the right (SSH tunnel supported) and query tables directly"),
-        L("项目文件夹：在左侧打开一个文件夹作为项目，文件、对话、数据和记忆都留在项目里", "Project folders: open a folder on the left as a project; files, chats, data and memory stay with it")].map((t) => <div key={t} className="muted">• {t}</div>)}
+        L("项目文件夹：在左侧打开一个文件夹作为项目，文件、对话、数据和记忆都留在项目里", "Project folders: open a folder on the left as a project; files, chats, data and memory stay with it"),
+        L("网页：打开联网后可以搜索、抓取网页表格，或在专用 Chrome 窗口里操作需要登录的网站", "The web: with network on it can search, fetch web tables, or work in a dedicated Chrome window on sites that need a login")].map((t) => <div key={t} className="muted">• {t}</div>)}
       <h4>{L("可以让它做的事（示例）", "What it can do (examples)")}</h4>
       {[L("看下这份数据有哪些字段、有没有空值和异常值", "What columns does this data have? Any nulls or outliers?"),
         L("按月统计各类别的指标，并算同比 / 环比", "Monthly metrics by category, with YoY / MoM"),
         L("把这几个文件按编号关联起来，找出对不上的记录", "Join these files by ID and find records that don't match"),
         L("画一张趋势图，再做一个可以筛选的看板", "Draw a trend chart, then build a filterable dashboard"),
         L("从这些合同 / 发票里提取关键字段，整理成表格", "Extract key fields from these contracts / invoices into a table"),
-        L("把分析结论写成 Word 报告或 PPT，导出到 outputs", "Write the findings as a Word report or PPT into outputs")].map((t) => <div key={t} className="muted">• {t}</div>)}
-      <p className="muted small">{L("输入 / 查看命令和 skill（如 /plan 先出计划、/review 复核、/export 导出）；输入 @ 引用已导入的表；说「记住…」可保存偏好。",
-        "Type / for commands and skills (e.g. /plan, /review, /export); @ to mention imported tables; say “remember …” to save a preference.")}</p>
+        L("把分析结论写成 Word 报告或 PPT（生成后会逐页渲染检查排版，首次需同意下载 LibreOffice），导出到 outputs，需要时复制到桌面", "Write the findings as a Word report or PPT (pages are rendered and checked for layout; LibreOffice is downloaded once after you agree) into outputs, and copy it to the Desktop if needed"),
+        L("查一下近 12 个月的金价，写进 Excel 表格，表头加粗、按价格排序（Mac：先在 设置 → 扩展 开启 Computer Use）", "Look up gold prices for the last 12 months, put them in an Excel sheet with a bold header, sorted by price (Mac: turn on Computer Use in Settings → Extensions)"),
+        L("检查这个 Excel 的公式有没有错误；把旧的 .doc / .xls 转成新格式", "Check this workbook for formula errors; convert old .doc / .xls files to the new formats")].map((t) => <div key={t} className="muted">• {t}</div>)}
+      <p className="muted small">{L("输入 / 查看命令和 skill（如 /plan 先出计划、/review 复核、/export 导出）；输入 @ 引用已导入的表；说「记住…」可保存偏好；提到「上次 / 之前」时会接上以前的对话。",
+        "Type / for commands and skills (e.g. /plan, /review, /export); @ to mention imported tables; say “remember …” to save a preference; mention “last time” to pick up an earlier chat.")}</p>
+      <p className="muted small">{L("急停：任何时候按 ⌃⌥⎋（Control + Option + Esc）停止所有正在运行的对话。", "Emergency stop: press ⌃⌥⎋ (Control + Option + Esc) at any time to stop every running chat.")}</p>
     </div>
   );
 }
@@ -143,10 +147,28 @@ export function Chat({ id }: { id: string }) {
     onFileDrop((paths) => attach(paths), setDrop).then((f) => (off = f));
     return () => off();
   }, [id]);
-  const end = useRef<HTMLDivElement>(null);
   const items = chat?.items ?? [];
   const ctxCount = items.filter((i) => i.kind === "context").length;
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [items.length, (items[items.length - 1] as any)?.text]);
+  // Follow new output while the view is at the bottom (any growth: text, tool cards, images); stop following once
+  // the user scrolls up, resume when they scroll back down or send a message.
+  const stream = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const toEnd = () => { const el = stream.current; if (el) el.scrollTop = el.scrollHeight; };
+  useEffect(() => {
+    const el = stream.current;
+    if (!el) return;
+    stick.current = true;
+    toEnd();
+    const follow = () => { if (stick.current) toEnd(); };
+    const ro = new ResizeObserver(follow);
+    const watch = () => { ro.disconnect(); for (const c of Array.from(el.children)) ro.observe(c); };
+    const mo = new MutationObserver((ms) => { if (ms.some((m) => m.type === "childList" && m.target === el)) watch(); follow(); });
+    watch();
+    mo.observe(el, { childList: true, subtree: true, characterData: true });
+    return () => { ro.disconnect(); mo.disconnect(); };
+  }, [id]);
+  const last = items[items.length - 1] as any;
+  useEffect(() => { if (last?.kind === "user") { stick.current = true; toEnd(); } }, [items.length]);
   return (
     <div className="chat">
       <header className="chead">
@@ -174,7 +196,7 @@ export function Chat({ id }: { id: string }) {
         </div>
       </header>
       {drop && <div className="dropzone">{L("松开以上传到工作区", "Drop to upload to workspace")}</div>}
-      <div className="stream">
+      <div className="stream" ref={stream} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 60; }}>
         {!items.length && <EmptyHint />}
         {items.map((it, i) => <Row key={it.id + ":" + i} it={it} running={!!chat?.running} showContext={showContext} />)}
         {chat?.todos?.length ? (
@@ -187,7 +209,6 @@ export function Chat({ id }: { id: string }) {
           </div>
         ))}
         {chat?.running && <div className="working"><LoaderCircle {...ic} size={14} className="spin" /> {L("正在处理…", "Working…")}</div>}
-        <div ref={end} />
       </div>
       {open?.mode === "full" && (
         <div className="banner full">

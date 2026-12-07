@@ -34,6 +34,13 @@ export function App() {
       if ((a.changelog ?? []).some((r: Release) => r.version === a.version)) setWhatsNew({ version: a.version, releases: a.changelog });
     }).catch(() => {});
   }, [ready]);
+  // ⌃⌥⎋ emergency stop: registered system-wide by the shell (works while another app is in front)
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let off: (() => void) | undefined;
+    import("@tauri-apps/api/event").then(({ listen }) => listen("emergency-stop", () => useApp.getState().stopAll())).then((u) => { off = u; });
+    return () => off?.();
+  }, []);
   // global shortcuts (same as the SwiftUI menu commands)
   useEffect(() => {
     const k = (e: KeyboardEvent) => {

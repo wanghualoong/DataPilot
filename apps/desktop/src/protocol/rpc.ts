@@ -12,9 +12,13 @@ export type Method =
   | "approval/respond"
   | "chrome/install"
   | "chrome/status"
+  | "office/status"
+  | "office/install"
   | "compact"
+  | "computer/apps"
   | "computer/permissions"
   | "computer/request"
+  | "computer/revoke"
   | "config/get"
   | "config/reload"
   | "config/set"
@@ -309,7 +313,7 @@ export interface Approval {
   summary: string;
   risk: "readOnly" | "sandboxed" | "network" | "external";
   args: unknown;
-  kind: "tool" | "network";
+  kind: "tool" | "network" | "app" | "chrome_install" | "office_install";
   host: string;
 }
 export interface PlanProposed {

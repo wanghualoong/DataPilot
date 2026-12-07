@@ -31,6 +31,10 @@
   },
   "description": {
    "type": "string"
+  },
+  "description_en": {
+   "type": "string",
+   "description": "English description sent to local models (optional)"
   }
  },
  "required": [
